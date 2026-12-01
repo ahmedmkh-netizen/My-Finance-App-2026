@@ -23,7 +23,7 @@ module.exports = function (srcPath) {
     slice("const parseISODate = (iso)", "const formatTxTimeHM"),
     slice("const getCardMethod = (card)", "const hasCashEffect"),
     slice("const isCarryoverMarker = (t)", "const _balanceCache = new Map()"),
-    slice("const isCardPaymentTx = (t, cardId)", "let _appReady"),
+    slice("const sameCardId = (a, b)", "let _appReady"),
     slice("const computeCardDebt = (data, card", "const computeCardAvailable"),
     slice("/* ═══════════════ CARD INSTALLMENTS ENGINE", "/* ═══════════════ MIGRATION V90"),
     "return {computeCardPaymentPrediction,buildCardStatementEngine,computeCardDebt,computeCardInstallmentsInfo,getCycleKeyForDate,getCycleRange};",

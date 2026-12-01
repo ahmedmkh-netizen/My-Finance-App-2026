@@ -2895,26 +2895,29 @@ function getSunTimes(date, lat, lng, fajrAngle, ishaAngle) {
         return { paidTotal, remaining, paidRows, pendingRows, dueGroups, next, lastPaid, grand: roundMoney(paidTotal + remaining) };
       };
 
+      /* مقارنة معرّف الكارت: رقم أو نص ("4" و 4 نفس الكارت). عشان قيد معرّفه نص ما يتخطاش في المديونية. */
+      const sameCardId = (a, b) => a !== undefined && a !== null && a !== "" && b !== undefined && b !== null && b !== "" && String(a) === String(b);
+
       const isCardPaymentTx = (t, cardId) => {
         if (!t || !cardId) return false;
         if (isHanyPurchaseTx(t) || isHanySettleTx(t)) return false;
         if (t.method === HANY_TAB_METHOD) return false;
         if (t.source === "card-payment-plan") {
           if (t.description && t.description.includes("Installment repayment")) return false;
-          return t.linkedCardId === cardId;
+          return sameCardId(t.linkedCardId, cardId);
         }
-        if (t.source === "payment-console" && t.linkedCardId === cardId) return true;
+        if (t.source === "payment-console" && sameCardId(t.linkedCardId, cardId)) return true;
         if (
           t.category === "الالتزامات البنكية والتمويلية" &&
           t.type === "expense" &&
-          t.linkedCardId === cardId &&
+          sameCardId(t.linkedCardId, cardId) &&
           !t.linkedLoanId &&
           !t.sourceRecurringId
         ) return true;
 
         if (
           t.type === "income" &&
-          t.linkedCardId === cardId &&
+          sameCardId(t.linkedCardId, cardId) &&
           (t.description || "").match(/(Deposit|Payment|سداد|إيداع)/i)
         ) return true;
 
@@ -2955,7 +2958,7 @@ function getSunTimes(date, lat, lng, fajrAngle, ishaAngle) {
           const hasExplicitLink =
             t.linkedCardId !== undefined && t.linkedCardId !== null && t.linkedCardId !== "";
           let belongsToCard = false;
-          if (hasExplicitLink) belongsToCard = t.linkedCardId === card.id;
+          if (hasExplicitLink) belongsToCard = sameCardId(t.linkedCardId, card.id);
           else if (t.cardLast4 && subCards.includes(t.cardLast4)) belongsToCard = true;
           else belongsToCard = t.method === method;
 
@@ -2994,7 +2997,7 @@ function getSunTimes(date, lat, lng, fajrAngle, ishaAngle) {
           const hasExplicitLink =
             t.linkedCardId !== undefined && t.linkedCardId !== null && t.linkedCardId !== "";
           let belongsToCard = false;
-          if (hasExplicitLink) belongsToCard = t.linkedCardId === card.id;
+          if (hasExplicitLink) belongsToCard = sameCardId(t.linkedCardId, card.id);
           else if (t.cardLast4 && subCards.includes(t.cardLast4)) belongsToCard = true;
           else belongsToCard = t.method === method;
           if (!belongsToCard) return;
@@ -3773,7 +3776,7 @@ const getCycleRange = (card, cycleKey) => {
             if (t.method === HANY_TAB_METHOD) return false;
             const hasExplicitLink =
               t.linkedCardId !== undefined && t.linkedCardId !== null && t.linkedCardId !== "";
-            if (hasExplicitLink) return t.linkedCardId === card.id;
+            if (hasExplicitLink) return sameCardId(t.linkedCardId, card.id);
             if (t.cardLast4 && subCards.includes(t.cardLast4)) return true;
             return t.method === method;
           })
@@ -4128,7 +4131,7 @@ const getCycleRange = (card, cycleKey) => {
             if (cutTs !== null && d.getTime() < cutTs) return;
             const explicit = t.linkedCardId !== undefined && t.linkedCardId !== null && t.linkedCardId !== "";
             let mine = false;
-            if (explicit) mine = t.linkedCardId === card.id;
+            if (explicit) mine = sameCardId(t.linkedCardId, card.id);
             else if (t.cardLast4 && cardSubs.includes(t.cardLast4)) mine = true;
             else mine = t.method === cardMeth;
             if (!mine) return;
@@ -11659,7 +11662,7 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
               if (isCardPaymentTx(t, card.id)) return false;
               if (isHanyPurchaseTx(t) || isHanySettleTx(t)) return false;
               if (t.method === HANY_TAB_METHOD) return false;
-              if (t.method !== method && t.linkedCardId !== card.id && !(t.cardLast4 && subCards.includes(t.cardLast4))) return false;
+              if (t.method !== method && !sameCardId(t.linkedCardId, card.id) && !(t.cardLast4 && subCards.includes(t.cardLast4))) return false;
               return true;
             })
             .sort(compareTransactions)
@@ -12147,7 +12150,7 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
               if (!d) return false;
               if (cutoffDay && d < cutoffDay) return false;
               const hasExplicitCardLink = t.linkedCardId !== undefined && t.linkedCardId !== null && t.linkedCardId !== "";
-              if (hasExplicitCardLink) return t.linkedCardId === card.id;
+              if (hasExplicitCardLink) return sameCardId(t.linkedCardId, card.id);
               if (t.cardLast4 && subCards.includes(t.cardLast4)) return true;
               return t.method === cardMethod;
             })
@@ -13555,7 +13558,7 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
               const pred = computeCardPaymentPrediction(data, card);
               if (!pred || pred.totalMandatory <= 0.01) return;
               const existingPending = (transactions || []).find(
-                (t) => t.linkedCardId === card.id && t.status === "pending" && t.month === selectedMonth && (t.year || 2026) === selectedYear && t.category === "الالتزامات البنكية والتمويلية",
+                (t) => sameCardId(t.linkedCardId, card.id) && t.status === "pending" && t.month === selectedMonth && (t.year || 2026) === selectedYear && t.category === "الالتزامات البنكية والتمويلية",
               );
               let dueDate = pred.nextDueDate;
               if (dueDate) {
@@ -17846,7 +17849,7 @@ useEffect(() => {
             cards.forEach((c) => {
               const liveDebt = Math.max(0, computeCardLiveFigures(data, c).liveDebt);
               if (liveDebt <= 0.01) return;
-              const pendingDate = getPendingDateFor((t) => t.linkedCardId === c.id && t.category === "الالتزامات البنكية والتمويلية");
+              const pendingDate = getPendingDateFor((t) => sameCardId(t.linkedCardId, c.id) && t.category === "الالتزامات البنكية والتمويلية");
               const d = parseInt(c.dueDate) || 5;
               const maxDay = new Date(y, mIdx + 1, 0).getDate();
               const safeDay = Math.min(d, maxDay);
