@@ -2870,6 +2870,31 @@ function getSunTimes(date, lat, lng, fajrAngle, ishaAngle) {
         return { comprehensive, withoutWallets, walletsOnly };
       };
 
+      /* ═══ valU: مديونية الأقساط (تجميع القيود المعلّقة حسب تاريخ الاستحقاق) ═══
+         بتقرأ بس من الحركات: category = أقساط valU. المعلّق = الباقي، المدفوع = اللي اتسدد.
+         مفيش بيانات جديدة بتتخزن، وأي قيد يتعمله اعتماد بيخرج من الباقي لوحده. */
+      const VALU_CATEGORY = "أقساط valU";
+      const computeValuDebt = (transactions, todayISO) => {
+        const rows = (Array.isArray(transactions) ? transactions : []).filter(
+          (t) => t && t.category === VALU_CATEGORY && t.type === "expense" && t.status !== "rejected",
+        );
+        const paidRows = rows.filter((t) => t.status === "paid");
+        const pendingRows = rows.filter((t) => t.status !== "paid");
+        const paidTotal = roundMoney(paidRows.reduce((s, t) => s + safeNumber(t.amount), 0));
+        const remaining = roundMoney(pendingRows.reduce((s, t) => s + safeNumber(t.amount), 0));
+        const byDate = {};
+        pendingRows.forEach((t) => {
+          const d = String(t.date || "");
+          (byDate[d] = byDate[d] || { date: d, total: 0, items: [] });
+          byDate[d].total = roundMoney(byDate[d].total + safeNumber(t.amount));
+          byDate[d].items.push(t);
+        });
+        const dueGroups = Object.values(byDate).sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+        const next = dueGroups.find((g) => !todayISO || g.date >= todayISO) || dueGroups[0] || null;
+        const lastPaid = paidRows.slice().sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")))[0] || null;
+        return { paidTotal, remaining, paidRows, pendingRows, dueGroups, next, lastPaid, grand: roundMoney(paidTotal + remaining) };
+      };
+
       const isCardPaymentTx = (t, cardId) => {
         if (!t || !cardId) return false;
         if (isHanyPurchaseTx(t) || isHanySettleTx(t)) return false;
@@ -12820,6 +12845,8 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
           () => cards.reduce((acc, c) => acc + Math.max(0, computeCardLiveFigures(data, c).liveDebt), 0),
           [cards, data],
         );
+        const valu = useMemo(() => computeValuDebt(transactions, getLocalISODateFn(new Date())), [transactions]);
+        const fmtDM = (iso) => (iso && iso.length >= 10 ? iso.slice(8, 10) + "/" + iso.slice(5, 7) : "");
 
         const addLoan = () => {
           const nameCheck = validateText(newLoan.name, { min: 2, max: 200, label: "الاسم" });
@@ -12883,7 +12910,7 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
 
         const hasLoans = (updatedLoans || []).length > 0;
         const hasRecurring = (recurringItems || []).length > 0;
-        const netDebt = totalLoans + totalCards - totalReceivable;
+        const netDebt = totalLoans + totalCards + valu.remaining - totalReceivable;
 
         return (
           <div className="space-y-4 animate-fadeIn pb-24">
@@ -12899,19 +12926,25 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
                 {formatAdaptive(netDebt)}
                 <span className="text-sm font-bold mr-2" style={{ color: "var(--text-muted)" }}>ج.م</span>
               </h2>
-              <div className="grid grid-cols-3 gap-2 mt-3">
+              <div className={"grid gap-2 mt-3 " + (totalReceivable > 0 ? "grid-cols-2" : "grid-cols-3")}>
                 <div className="p-2 rounded-lg bg-red-50 dark:bg-red-950/30 text-center">
                   <p className="text-[10px] font-bold text-red-700 dark:text-red-400">القروض</p>
                   <p className="text-xs font-black text-red-600 money tabular">{formatAdaptive(totalLoans)}</p>
+                </div>
+                <div className="p-2 rounded-lg bg-indigo-50 dark:bg-indigo-950/30 text-center">
+                  <p className="text-[10px] font-bold text-indigo-700 dark:text-indigo-300">فاليو</p>
+                  <p className="text-xs font-black text-indigo-600 dark:text-indigo-300 money tabular">{formatAdaptive(valu.remaining)}</p>
                 </div>
                 <div className="p-2 rounded-lg bg-red-50 dark:bg-red-950/30 text-center">
                   <p className="text-[10px] font-bold text-red-700 dark:text-red-400">البطاقات</p>
                   <p className="text-xs font-black text-red-600 money tabular">{formatAdaptive(totalCards)}</p>
                 </div>
-                <div className="p-2 rounded-lg bg-emerald-50 dark:bg-emerald-950/30 text-center">
-                  <p className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400">مستحقاتك</p>
-                  <p className="text-xs font-black text-emerald-600 money tabular">{formatAdaptive(totalReceivable)}</p>
-                </div>
+                {totalReceivable > 0 && (
+                  <div className="p-2 rounded-lg bg-emerald-50 dark:bg-emerald-950/30 text-center">
+                    <p className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400">مستحقاتك</p>
+                    <p className="text-xs font-black text-emerald-600 money tabular">{formatAdaptive(totalReceivable)}</p>
+                  </div>
+                )}
               </div>
               <div className="flex gap-2 mt-3 flex-wrap">
                 <button onClick={() => setShowAdd(true)} className="btn btn-primary text-xs flex-1">
@@ -13089,6 +13122,50 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
                     </div>
                   );
                 })}
+              </div>
+            )}
+
+            {valu.pendingRows.length > 0 && (
+              <div className="space-y-2" data-testid="valu-debt-section">
+                <h3 className="font-black text-sm flex items-center gap-2 text-indigo-600">
+                  <Receipt size={14} /> <span>مديونية فاليو (valU)</span>
+                </h3>
+                <div className="card py-3">
+                  <div className="flex justify-between items-start gap-2 mb-2">
+                    <div className="min-w-0">
+                      <h4 className="font-bold text-xs truncate">أقساط valU على كارت ADIB 9982</h4>
+                      <p className="text-[10px] font-semibold mt-0.5" style={{ color: "var(--text-muted)" }}>
+                        {"الباقي حسب القيود المسجلة" + (valu.next ? " • القسط القادم " + fmtDM(valu.next.date) + ": " : "")}
+                        {valu.next && <span className="money tabular">{fmt(valu.next.total)}</span>}
+                      </p>
+                    </div>
+                    <p className="text-base font-black money tabular text-indigo-600 dark:text-indigo-300">{fmt(valu.remaining)}</p>
+                  </div>
+                  {valu.paidTotal > 0 && (
+                    <>
+                      <div className="w-full rounded-full h-1 overflow-hidden" style={{ background: "var(--bg-muted)" }}>
+                        <div className="bg-indigo-500 h-full rounded-full" style={{ width: Math.min(100, (valu.paidTotal / valu.grand) * 100) + "%" }} />
+                      </div>
+                      <p className="text-[10px] font-semibold mt-1.5" style={{ color: "var(--text-muted)" }}>
+                        {"مسدد " + fmt(valu.paidTotal) + " من " + fmt(valu.grand)}
+                      </p>
+                    </>
+                  )}
+                  <div className="mt-2">
+                    {valu.lastPaid && (
+                      <div className="flex justify-between text-[11px] py-1">
+                        <span>{fmtDM(valu.lastPaid.date) + " سداد فاليو"}</span>
+                        <span className="font-bold text-emerald-600 money tabular">{fmt(valu.lastPaid.amount) + " مسدد"}</span>
+                      </div>
+                    )}
+                    {valu.dueGroups.map((g) => (
+                      <div key={g.date} className="flex justify-between gap-2 text-[11px] py-1 border-t" style={{ borderColor: "var(--border)" }}>
+                        <span className="truncate">{fmtDM(g.date) + " " + g.items.length + " قيد"}</span>
+                        <span className="font-bold text-amber-600 money tabular">{fmt(g.total) + " معلّق"}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
               </div>
             )}
 
