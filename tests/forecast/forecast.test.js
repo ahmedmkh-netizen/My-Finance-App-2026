@@ -118,3 +118,14 @@ t("المتوقع عند تاريخ السداد = المديونية + مصرو
   assert.strictEqual(p.projectedAtDue, 5000 + 400 - 1500);
 });
 console.log(n + " tests passed");
+
+t("قيد معرّف الكارت فيه نص ('4') بيتحسب زي الرقم 4", () => {
+  const card = mk({ id: 4, openingDebt: 1000, openingDebtDate: "2026-11-02" });
+  const rows = [
+    tx({ id: "a", date: "2026-11-10", amount: "500", linkedCardId: "4", type: "expense" }),
+    tx({ id: "b", date: "2026-11-11", amount: 200, linkedCardId: 4, type: "expense" }),
+    tx({ id: "c", date: "2026-11-12", amount: "300", linkedCardId: "4", type: "expense", source: "card-payment-plan" }),
+    tx({ id: "d", date: "2026-11-12", amount: 999, linkedCardId: "40", type: "expense" }),
+  ];
+  assert.strictEqual(E.computeCardDebt({ transactions: rows }, card), 1400);
+});
