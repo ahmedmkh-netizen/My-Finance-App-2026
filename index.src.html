@@ -2072,7 +2072,7 @@
         const stored = getStoredPinHash();
         if (!stored) {
           if (pin === DEFAULT_PIN) {
-            try { await savePinHash(pin); } catch (e) {}
+            try { await savePinHash(pin); } catch (e) { console.warn("[daftari] save PIN hash failed:", e); }
             return true;
           }
           return false;
@@ -4751,7 +4751,7 @@ const getCycleRange = (card, cycleKey) => {
           if (cached) {
             const migrated = migrateData(safeParseJson(cached, null));
             if (migrated) {
-              try { localStorage.setItem(STORAGE_KEY, JSON.stringify(migrated)); } catch (e) {}
+              try { localStorage.setItem(STORAGE_KEY, JSON.stringify(migrated)); } catch (e) { console.warn("[daftari] cache data locally failed:", e); }
               return migrated;
             }
           }
@@ -7096,7 +7096,7 @@ const getCycleRange = (card, cycleKey) => {
               if (ok) {
                 setSuccess(true);
                 if (navigator.vibrate) navigator.vibrate([10, 30, 10]);
-                try { await savePinSession(next); } catch (e) {}
+                try { await savePinSession(next); } catch (e) { console.warn("[daftari] save PIN session failed:", e); }
                 if (navTimerRef.current) clearTimeout(navTimerRef.current);
                 navTimerRef.current = setTimeout(() => onSuccess(next), 450);
               } else {
@@ -7297,7 +7297,7 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
               return;
             }
             await savePinHash(next);
-            try { await savePinSession(next); } catch (e) {}
+            try { await savePinSession(next); } catch (e) { console.warn("[daftari] save PIN session failed:", e); }
             addNotification({ type: "success", title: "تم تغيير الرمز بنجاح" });
             setBusy(false);
             onClose();
@@ -7862,7 +7862,7 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
         });
 
         useEffect(() => {
-          try { localStorage.setItem('hany_print_settings_v1', JSON.stringify(printSettings)); } catch {}
+          try { localStorage.setItem('hany_print_settings_v1', JSON.stringify(printSettings)); } catch (e) { console.warn("[daftari] save print settings failed:", e); }
         }, [printSettings]);
 
         const [settleMethod, setSettleMethod] = useState("cash");
@@ -16271,8 +16271,8 @@ const canSubmit = parsedAmount > 0 && selectedCard && (
             try {
               const payload = buildCloudPayload(currentData, budgetsRef.current);
               await dbRef.set(payload, { merge: false });
-              try { localStorage.setItem(LAST_SYNC_LS_KEY, String(Date.now())); } catch (e) {}
-              try { localStorage.setItem(STORAGE_KEY, JSON.stringify(currentData)); } catch (e) {}
+              try { localStorage.setItem(LAST_SYNC_LS_KEY, String(Date.now())); } catch (e) { console.warn("[daftari] save last-sync time failed:", e); }
+              try { localStorage.setItem(STORAGE_KEY, JSON.stringify(currentData)); } catch (e) { console.warn("[daftari] cache data locally failed:", e); }
               succeeded = true;
               break;
             } catch (err) {
@@ -17282,7 +17282,7 @@ const handleToggleAutoReminders = useCallback((v) => {
               try {
                 if (!silent) setIsSaving(true);
                 const payloadStr = JSON.stringify(newData);
-                try { localStorage.setItem(STORAGE_KEY, JSON.stringify(newData)); } catch (e) {}
+                try { localStorage.setItem(STORAGE_KEY, JSON.stringify(newData)); } catch (e) { console.warn("[daftari] cache data locally failed:", e); }
 
                 // ═══ V93 — حفظ آمن: قراءة + دمج + كتابة داخل Firestore Transaction (مفيش كتابة كاملة بـ merge:false هنا) ═══
                 // خيار force لم يعد يكتب فوق السحابة؛ الرفع الإجباري الصريح بس من زر "رفع للسحابة" بعد تأكيد.
@@ -17341,7 +17341,7 @@ const handleToggleAutoReminders = useCallback((v) => {
                   transaction.set(docRef, { ...finalData, budgets: finalData.budgets || budgetsRef.current }, { merge: true });
                 });
                 lastRemoteRef.current = payloadStr;
-                try { localStorage.setItem(LAST_SYNC_LS_KEY, String(Date.now())); } catch (e) {}
+                try { localStorage.setItem(LAST_SYNC_LS_KEY, String(Date.now())); } catch (e) { console.warn("[daftari] save last-sync time failed:", e); }
                 cloudSaveRetriesRef.current = 0;
               } catch (err) {
                 console.error("Queue save failed:", err);
@@ -17570,7 +17570,7 @@ const handleToggleAutoReminders = useCallback((v) => {
           if (!hasReceivedInitialSnapshot.current) return;
 
           if (cloudSyncStatus === "offline") {
-            try { localStorage.setItem(STORAGE_KEY, JSON.stringify(data)); } catch (e) {}
+            try { localStorage.setItem(STORAGE_KEY, JSON.stringify(data)); } catch (e) { console.warn("[daftari] cache data locally failed:", e); }
             return;
           }
 
@@ -17695,7 +17695,7 @@ useEffect(() => {
     Object.keys(newNotified).forEach((k) => {
       if (newNotified[k] < cutoff) delete newNotified[k];
     });
-    try { localStorage.setItem(CARD_DUE_ALERT_LS_KEY, JSON.stringify(newNotified)); } catch (e) {}
+    try { localStorage.setItem(CARD_DUE_ALERT_LS_KEY, JSON.stringify(newNotified)); } catch (e) { console.warn("[daftari] save card due alerts failed:", e); }
 
     alertsToShow.forEach((alert, i) => {
       setTimeout(() => {
@@ -18604,7 +18604,7 @@ useEffect(() => {
         }, [pendingCloseModal, data, saveHistory, addNotification]);
 
         useEffect(() => {
-          try { localStorage.setItem("budgets", JSON.stringify(budgets)); } catch (e) {}
+          try { localStorage.setItem("budgets", JSON.stringify(budgets)); } catch (e) { console.warn("[daftari] cache budgets failed:", e); }
         }, [budgets]);
         useEffect(() => {
           document.documentElement.classList.toggle("dark", isDarkMode);
@@ -18641,7 +18641,7 @@ useEffect(() => {
           return (
             <PinLockScreen
               onSuccess={async (pin) => {
-                try { await savePinSession(pin); } catch (e) {}
+                try { await savePinSession(pin); } catch (e) { console.warn("[daftari] save PIN session failed:", e); }
                 setPinVerified(true);
               }}
               onLogout={() => {
