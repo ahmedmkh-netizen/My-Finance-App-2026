@@ -4499,6 +4499,20 @@ const getCycleRange = (card, cycleKey) => {
         return merged;
       };
 
+      /* توحيد أنواع القيم في القيد: المبلغ/السنة/رقم الشهر/معرّف الكارت لازم أرقام (مش نص).
+         الأرقام فقط من نص رقمي صريح، وأي قيمة تانية بتفضل زي ما هي. */
+      const normalizeTxTypes = (t) => {
+        if (!t || typeof t !== "object") return t;
+        const numeric = (v) => typeof v === "string" && /^-?\d+(\.\d+)?$/.test(v.trim());
+        let out = t;
+        const set = (k, v) => { if (out === t) out = { ...t }; out[k] = v; };
+        if (numeric(t.amount)) set("amount", parseFloat(t.amount));
+        if (numeric(t.year)) set("year", parseInt(t.year, 10));
+        if (numeric(t.monthIndex)) set("monthIndex", parseInt(t.monthIndex, 10));
+        if (typeof t.linkedCardId === "string" && /^\d+$/.test(t.linkedCardId.trim())) set("linkedCardId", parseInt(t.linkedCardId, 10));
+        return out;
+      };
+
       const migrateData = (parsed) => {
         if (!parsed) return parsed;
 
@@ -4738,6 +4752,7 @@ const getCycleRange = (card, cycleKey) => {
           return { ...updatedPlan, isNewPurchase: true };
         });
 
+        if (Array.isArray(base.transactions)) base.transactions = base.transactions.map(normalizeTxTypes);
         base.hanyPayableCache = computeHanyPayable(base);
         base.__v90MigratedAt = new Date().toISOString();
         return base;
