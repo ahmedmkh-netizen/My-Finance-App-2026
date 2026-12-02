@@ -706,6 +706,16 @@ body.dark .item .star-btn{background:rgba(13,21,36,.85)}
 .search-hint.show{display:flex}
 
 /* ══════ FEED ══════ */
+.feed-item.compact{flex-wrap:nowrap;gap:10px;padding:9px 6px;min-height:0}
+.feed-item.compact .feed-avatar{width:34px;height:34px;font-size:12px}
+.feed-item.compact .feed-avatar.is-admin::after{width:10px;height:10px}
+.feed-item.compact .feed-name{font-size:13.5px;flex-wrap:nowrap}
+.fc-sub{font-size:10.5px;color:var(--text-muted);font-weight:700;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fc-st.paid{color:#34D399}.fc-st.pend{color:#FBBF24}
+.fc-stwrap{font-size:13px;flex-shrink:0}
+.fc-cur{font-size:10px;font-weight:700;opacity:.7}
+.feed-item.compact .feed-amount{font-size:14px}
+.feed-item.compact .feed-btn{width:30px;height:30px;min-height:30px}
 .feed-item{display:flex;align-items:center;gap:12px;padding:14px 10px;margin:0 -10px;
   border-radius:12px;border-bottom:1px solid var(--border-subtle);
   transition:all .2s cubic-bezier(.34,1.56,.64,1);animation:feedIn .35s ease-out;position:relative;min-height:68px}
@@ -1509,7 +1519,7 @@ button:focus-visible,a:focus-visible{outline:2px solid var(--accent);outline-off
 
     <div class="history-hero">
       <div class="hh-top">
-        <span class="hh-label">إجمالي السجل</span>
+        <span class="hh-label" id="histHeroLabel">إجمالي النهاردة</span>
         <span class="hh-brand">LEDGER</span>
       </div>
       <div class="hh-value">
@@ -1519,7 +1529,7 @@ button:focus-visible,a:focus-visible{outline:2px solid var(--accent);outline-off
       <div class="hh-stats">
         <div class="hh-stat"><div class="v" id="histHeroCount">0</div><div class="l">عملية</div></div>
         <div class="hh-stat"><div class="v gold" id="histHeroAvg">0</div><div class="l">متوسط</div></div>
-        <div class="hh-stat"><div class="v" id="histHeroDays">0</div><div class="l">يوم</div></div>
+        <div class="hh-stat"><div class="v" id="histHeroDays">0</div><div class="l" id="histHeroDaysLbl">يوم</div></div>
       </div>
     </div>
 
@@ -1536,9 +1546,9 @@ button:focus-visible,a:focus-visible{outline:2px solid var(--accent);outline-off
         </div>
         <div class="user-filter" id="histUserFilter"></div>
         <div class="periods" id="periods">
-          <button class="period" data-p="today">النهاردة <span class="period-count" id="cnt-today">(0)</span></button>
+          <button class="period on" data-p="today">النهاردة <span class="period-count" id="cnt-today">(0)</span></button>
           <button class="period" data-p="yesterday">امبارح <span class="period-count" id="cnt-yesterday">(0)</span></button>
-          <button class="period on" data-p="all">الكل <span class="period-count" id="cnt-all">(0)</span></button>
+          <button class="period" data-p="all">الكل <span class="period-count" id="cnt-all">(0)</span></button>
         </div>
         <div id="histList"></div>
         <button class="load-more-btn" id="histLoadMore" style="display:none">
@@ -1999,7 +2009,7 @@ var cachedTx = [];
 var cachedDeleteRequests = [];
 var allDeleteRequests = [];
 var allClosedMonths = [];                        /* ✨ v9.0 */
-var currentPeriod = 'all';
+var currentPeriod = 'today';
 var currentTab = 'home';
 var favorites = [];
 var recentItems = [];
@@ -3750,7 +3760,8 @@ function renderFamilyStrip(){
 function hasPendingDeleteRequest(txId){ return cachedDeleteRequests.some(function(r){return r.txId===txId;}); }
 function getDeleteRequestForTx(txId){ return cachedDeleteRequests.find(function(r){return r.txId===txId;}); }
 
-function buildFeedItem(t){
+function buildFeedItem(t,compact){
+  compact = (compact === true);
   var u=null; Object.values(USERS).forEach(function(x){if(x.id===t.createdBy)u=x;});
   var isMe=t.createdBy===currentUser.id;
   var canManage = isMe || isAdmin(currentUser.id);
@@ -3792,6 +3803,16 @@ function buildFeedItem(t){
   var who=u?u.name:(t.createdByName||'أحمد (التطبيق الرئيسي)');
   var metaTxt='<span class="feed-meta-txt">'+esc(who)+' · '+displayTime+'</span>';
   var badgeRow='<div class="feed-badges">'+adminBadge+hanyBadge+statusBadge+editedBadge+pendingBadge+catBadge+metaTxt+'</div>';
+  if(compact){
+    var isPaid=String(t.status||'').toLowerCase()==='paid';
+    var stTxt=isPaid?'<span class="fc-st paid">✓</span>':'<span class="fc-st pend">⏳</span>';
+    var sub=[esc(who),displayTime].join(' · ');
+    return '<div class="feed-item compact" data-txid="'+t.id+'">'+
+      '<div class="feed-avatar av-'+(u?u.id:'ahmed')+((ownerIsAdmin||!u)?' is-admin':'')+'">'+(u?u.emoji:'ح')+'</div>'+
+      '<div class="feed-body"><div class="feed-name">'+esc(t.description||t.category)+(Number(t.quantity)>1?' <span class="qty-chip">×'+Number(t.quantity)+'</span>':'')+'</div>'+
+      '<div class="fc-sub">'+sub+(t.subCategory?' · '+esc(t.subCategory):'')+'</div></div>'+'<div class="fc-stwrap">'+stTxt+'</div>'+
+      '<div class="feed-amount">'+fmt(t.amount)+'<span class="fc-cur"> ج.م</span></div>'+actionBtn+'</div>';
+  }
   return '<div class="feed-item" data-txid="'+t.id+'">'+badgeRow+
     '<div class="feed-avatar av-'+(u?u.id:'ahmed')+((ownerIsAdmin||!u)?' is-admin':'')+'">'+(u?u.emoji:'ح')+'</div>'+
     '<div class="feed-body"><div class="feed-name">'+esc(t.description||t.category)+(Number(t.quantity)>1?' <span class="qty-chip">×'+Number(t.quantity)+'</span>':'')+'</div></div>'+
@@ -3924,7 +3945,14 @@ function renderHistoryHero(list){
   var e1=document.getElementById('histHeroTotal');if(e1)e1.textContent=fmt(total);
   var e2=document.getElementById('histHeroCount');if(e2)e2.textContent=count;
   var e3=document.getElementById('histHeroAvg');if(e3)e3.textContent=fmt(avg);
-  var e4=document.getElementById('histHeroDays');if(e4)e4.textContent=days;
+  var e4=document.getElementById('histHeroDays');
+  var lbl=document.getElementById('histHeroLabel'),lbl4=document.getElementById('histHeroDaysLbl');
+  if(currentPeriod==='all'){ if(e4)e4.textContent=days; if(lbl)lbl.textContent='إجمالي السجل'; if(lbl4)lbl4.textContent='يوم'; }
+  else{
+    var pend=list.filter(function(t){return String(t.status||'').toLowerCase()!=='paid';}).length;
+    if(e4)e4.textContent=pend; if(lbl4)lbl4.textContent='بانتظار الاعتماد';
+    if(lbl)lbl.textContent=currentPeriod==='today'?'إجمالي النهاردة':'إجمالي امبارح';
+  }
 }
 
 /* ✨ v9.0: بحث محسّن يشمل المبلغ والتاريخ */
@@ -3984,7 +4012,7 @@ function renderHistory(){
     else if(date===yesterdayISOVal)label='امبارح';
     else{ try{var dObj=new Date(date+'T12:00:00');label=dObj.toLocaleDateString('ar-EG',{weekday:'long',day:'numeric',month:'long'})+(dObj.getFullYear()!==new Date().getFullYear()?' '+dObj.getFullYear():'');}catch(e){label=date;} }
     var header='<div class="day-header"><div class="day-badge"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/></svg> '+label+' <span style="opacity:.6;font-weight:700">· '+dayTx.length+' عملية</span></div><div class="day-total">'+fmt(dayTotal)+' ج.م</div></div>';
-    return '<div class="day-group">'+header+dayTx.map(buildFeedItem).join('')+'</div>';
+    return '<div class="day-group">'+header+dayTx.map(function(t){return buildFeedItem(t,true);}).join('')+'</div>';
   }).join('');
   var total=list.reduce(function(s,t){return s+Number(t.amount||0);},0);
   var histTotalVal=document.getElementById('histTotalVal');
