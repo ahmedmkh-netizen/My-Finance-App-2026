@@ -13296,8 +13296,22 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
           return { income, cashExpense, cardSpend, loanInstallment };
         }, [recurringItems]);
 
+        // أقساط البطاقات المجدولة لشهر معيّن (من خطط التقسيط النشطة)
+        const installmentsDueIn = (year, month) => {
+          const target = year * 12 + getMonthIndex(month);
+          return (data?.cardInstallments || []).reduce((sum, pl) => {
+            if (!pl || pl.status === "cancelled" || pl.completed) return sum;
+            const sIdx = getMonthIndex(pl.startMonth);
+            if (sIdx < 0) return sum;
+            const start = safeNumber(pl.startYear || 2026) * 12 + sIdx;
+            const n = Math.max(1, safeNumber(pl.months));
+            return target >= start && target < start + n ? sum + safeNumber(pl.monthlyAmount) : sum;
+          }, 0);
+        };
+
         const forecast = useMemo(() => {
           const months = [];
+          let prevMonthCardSpend = 0;
           let liq = currentLiquidity;
           let cardDebt = currentCardDebt;
           let loanDebt = currentLoanDebt;
@@ -13350,7 +13364,10 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
               cashExp = Math.max(flows.pendingCashExpense > 0.01 ? flows.pendingCashExpense : includePlanned ? plannedCashExp > 0 ? plannedCashExp : recurringAgg.cashExpense : recurringAgg.cashExpense, autoAverages.cashExpense);
               // الإنفاق الفعلي بالبطاقة أعلى بكتير من المعلق المسجل، فنستخدم الأكبر بين المعلق ومتوسط آخر 3 شهور
               cardSpend = Math.max(flows.pendingCardSpending > 0.01 ? flows.pendingCardSpending : recurringAgg.cardSpend, baseCardSpending);
-              cardPay = Math.max(flows.pendingCardPayment || 0, baseCardPayment);
+              // سداد البطاقة = الأقساط المجدولة (أو المعلق لو أكبر) + مشتريات الشهر السابق (الكشف بيتسدد الشهر اللي بعده)
+              cardPay = cardPaymentOverride !== ""
+                ? Math.max(flows.pendingCardPayment || 0, baseCardPayment)
+                : Math.max(flows.pendingCardPayment || 0, installmentsDueIn(year, month)) + prevMonthCardSpend;
               // ✅ منع الخصم المزدوج لو القسط اتدفع خلاص الشهر ده
               const paidThisMonth = flows.paidLoanInstallment > 0;
               if (!paidThisMonth) {
@@ -13362,6 +13379,8 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
               hanyPurchase = flows.pendingHanyPurchase > 0.01 ? flows.pendingHanyPurchase : plannedHanyP > 0 ? plannedHanyP : baseHanyPurchase;
               hanySettle = flows.pendingHanySettle > 0.01 ? flows.pendingHanySettle : autoAverages.hanySettle > 0 ? Math.min(autoAverages.hanySettle, hanyPayable + hanyPurchase) : 0;
             }
+
+            prevMonthCardSpend = (i === 0 ? safeNumber(flows.paidCardSpending) : 0) + cardSpend;
 
             const effCardPay = Math.min(Math.max(0, cardPay), Math.max(0, cardDebt));
             const effLoanInst = Math.min(Math.max(0, loanInst), Math.max(0, loanDebt));
@@ -13388,7 +13407,7 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
             liq = newLiquidity; cardDebt = newCardDebt; loanDebt = newLoanDebt; hanyPayable = newHanyPayable;
           }
           return months;
-        }, [transactions, selectedMonth, selectedYear, monthlyPlans, currentLiquidity, currentCardDebt, currentLoanDebt, currentHanyPayable, baseCardPayment, baseCardSpending, baseHanyPurchase, autoAverages.hanySettle, autoAverages.cashExpense, recurringAgg, activeLoanInstallments, includePending, includePlanned, todayISO]);
+        }, [transactions, selectedMonth, selectedYear, monthlyPlans, currentLiquidity, currentCardDebt, currentLoanDebt, currentHanyPayable, baseCardPayment, cardPaymentOverride, data, baseCardSpending, baseHanyPurchase, autoAverages.hanySettle, autoAverages.cashExpense, recurringAgg, activeLoanInstallments, includePending, includePlanned, todayISO]);
 
         const chartData = forecast.map((f) => ({
           name: f.month.slice(0, 3),
@@ -13436,7 +13455,7 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
                 <div className="grid grid-cols-3 gap-2">
                   <div>
                     <label className="text-[11px] font-bold block mb-1" style={{ color: "var(--text-muted)" }}>سداد البطاقة</label>
-                    <input type="text" inputMode="decimal" className="input-field input-num text-sm text-center font-bold" value={cardPaymentOverride} onChange={(e) => setCardPaymentOverride(e.target.value)} placeholder={`تلقائي: ${fmt(autoAverages.payment)}`} />
+                    <input type="text" inputMode="decimal" className="input-field input-num text-sm text-center font-bold" value={cardPaymentOverride} onChange={(e) => setCardPaymentOverride(e.target.value)} placeholder="تلقائي: الأقساط + مشتريات الشهر السابق" />
                   </div>
                   <div>
                     <label className="text-[11px] font-bold block mb-1" style={{ color: "var(--text-muted)" }}>مشتريات البطاقة</label>
@@ -13452,7 +13471,7 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
 
             <div className="card p-2.5" style={{ background: "var(--bg-muted)" }}>
               <p className="text-[10px] font-bold" style={{ color: "var(--text-secondary)" }}>
-                ℹ️ الأشهر القادمة مبنية على القيود المعلقة + متوسط الصرف والسداد الفعلي لآخر {autoAverages.spending > 0 ? "شهور مسجلة" : "شهر"} (بيشمل مشتريات غير متكررة). عدّل الأرقام من الإعدادات لو الشهر غير عادي.
+                ℹ️ سداد البطاقات في الأشهر القادمة = الأقساط المجدولة + مشتريات الشهر السابق (مش متوسط سداد). مشتريات البطاقة والكاش من متوسط الصرف الفعلي (بيشمل مشتريات غير متكررة). القرض بينتهي حسب جدول أقساطه. عدّل الأرقام من الإعدادات لو الشهر غير عادي.
               </p>
             </div>
 

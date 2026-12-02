@@ -16863,8 +16863,20 @@ const LongTermForecastContent = memo(function LongTermForecastContent({
       loanInstallment
     };
   }, [recurringItems]);
+  const installmentsDueIn = (year, month) => {
+    const target = year * 12 + getMonthIndex(month);
+    return (data?.cardInstallments || []).reduce((sum, pl) => {
+      if (!pl || pl.status === "cancelled" || pl.completed) return sum;
+      const sIdx = getMonthIndex(pl.startMonth);
+      if (sIdx < 0) return sum;
+      const start = safeNumber(pl.startYear || 2026) * 12 + sIdx;
+      const n = Math.max(1, safeNumber(pl.months));
+      return target >= start && target < start + n ? sum + safeNumber(pl.monthlyAmount) : sum;
+    }, 0);
+  };
   const forecast = useMemo(() => {
     const months = [];
+    let prevMonthCardSpend = 0;
     let liq = currentLiquidity;
     let cardDebt = currentCardDebt;
     let loanDebt = currentLoanDebt;
@@ -16921,7 +16933,7 @@ const LongTermForecastContent = memo(function LongTermForecastContent({
         inc = flows.pendingIncome > 0.01 ? flows.pendingIncome : includePlanned ? plannedIncome > 0 ? plannedIncome : recurringAgg.income : recurringAgg.income;
         cashExp = Math.max(flows.pendingCashExpense > 0.01 ? flows.pendingCashExpense : includePlanned ? plannedCashExp > 0 ? plannedCashExp : recurringAgg.cashExpense : recurringAgg.cashExpense, autoAverages.cashExpense);
         cardSpend = Math.max(flows.pendingCardSpending > 0.01 ? flows.pendingCardSpending : recurringAgg.cardSpend, baseCardSpending);
-        cardPay = Math.max(flows.pendingCardPayment || 0, baseCardPayment);
+        cardPay = cardPaymentOverride !== "" ? Math.max(flows.pendingCardPayment || 0, baseCardPayment) : Math.max(flows.pendingCardPayment || 0, installmentsDueIn(year, month)) + prevMonthCardSpend;
         const paidThisMonth = flows.paidLoanInstallment > 0;
         if (!paidThisMonth) {
           loanInst = flows.pendingLoanInstallment || activeLoanInstallments || recurringAgg.loanInstallment || 0;
@@ -16932,6 +16944,7 @@ const LongTermForecastContent = memo(function LongTermForecastContent({
         hanyPurchase = flows.pendingHanyPurchase > 0.01 ? flows.pendingHanyPurchase : plannedHanyP > 0 ? plannedHanyP : baseHanyPurchase;
         hanySettle = flows.pendingHanySettle > 0.01 ? flows.pendingHanySettle : autoAverages.hanySettle > 0 ? Math.min(autoAverages.hanySettle, hanyPayable + hanyPurchase) : 0;
       }
+      prevMonthCardSpend = (i === 0 ? safeNumber(flows.paidCardSpending) : 0) + cardSpend;
       const effCardPay = Math.min(Math.max(0, cardPay), Math.max(0, cardDebt));
       const effLoanInst = Math.min(Math.max(0, loanInst), Math.max(0, loanDebt));
       const effHanySettle = Math.min(Math.max(0, hanySettle), Math.max(0, hanyPayable + hanyPurchase));
@@ -16969,7 +16982,7 @@ const LongTermForecastContent = memo(function LongTermForecastContent({
       hanyPayable = newHanyPayable;
     }
     return months;
-  }, [transactions, selectedMonth, selectedYear, monthlyPlans, currentLiquidity, currentCardDebt, currentLoanDebt, currentHanyPayable, baseCardPayment, baseCardSpending, baseHanyPurchase, autoAverages.hanySettle, autoAverages.cashExpense, recurringAgg, activeLoanInstallments, includePending, includePlanned, todayISO]);
+  }, [transactions, selectedMonth, selectedYear, monthlyPlans, currentLiquidity, currentCardDebt, currentLoanDebt, currentHanyPayable, baseCardPayment, cardPaymentOverride, data, baseCardSpending, baseHanyPurchase, autoAverages.hanySettle, autoAverages.cashExpense, recurringAgg, activeLoanInstallments, includePending, includePlanned, todayISO]);
   const chartData = forecast.map(f => ({
     name: f.month.slice(0, 3),
     السيولة: Math.round(f.endLiquidity),
@@ -17052,7 +17065,7 @@ const LongTermForecastContent = memo(function LongTermForecastContent({
     className: "input-field input-num text-sm text-center font-bold",
     value: cardPaymentOverride,
     onChange: e => setCardPaymentOverride(e.target.value),
-    placeholder: `تلقائي: ${fmt(autoAverages.payment)}`
+    placeholder: "تلقائي: الأقساط + مشتريات الشهر السابق"
   })), React.createElement("div", null, React.createElement("label", {
     className: "text-[11px] font-bold block mb-1",
     style: {
@@ -17087,7 +17100,7 @@ const LongTermForecastContent = memo(function LongTermForecastContent({
     style: {
       color: "var(--text-secondary)"
     }
-  }, "ℹ️ الأشهر القادمة مبنية على القيود المعلقة + متوسط الصرف والسداد الفعلي لآخر ", autoAverages.spending > 0 ? "شهور مسجلة" : "شهر", " (بيشمل مشتريات غير متكررة). عدّل الأرقام من الإعدادات لو الشهر غير عادي.")), alerts.map((a, i) => React.createElement("div", {
+  }, "ℹ️ سداد البطاقات في الأشهر القادمة = الأقساط المجدولة + مشتريات الشهر السابق (مش متوسط سداد). مشتريات البطاقة والكاش من متوسط الصرف الفعلي (بيشمل مشتريات غير متكررة). القرض بينتهي حسب جدول أقساطه. عدّل الأرقام من الإعدادات لو الشهر غير عادي.")), alerts.map((a, i) => React.createElement("div", {
     key: i,
     className: "card",
     style: {
