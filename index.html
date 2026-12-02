@@ -4545,7 +4545,7 @@ const getCardCycleParams = card => {
     dueDay = Math.min(28, Math.max(1, dueDayMatch ? parseInt(dueDayMatch[1], 10) : 25));
   }
   let statementDay = safeNumber(card?.statementDay, 0);
-  if (statementDay < 1 || statementDay > 28) {
+  if (statementDay < 1 || statementDay > 31) {
     statementDay = 1;
   }
   const cycleType = card?.cycleType || "next-month-due";
@@ -4559,8 +4559,9 @@ const getCycleKeyForDate = (card, dateISO) => {
   const d = parseISODate(dateISO);
   if (!d) return null;
   const {
-    statementDay
+    statementDay: rawStatementDay
   } = getCardCycleParams(card);
+  const statementDay = Math.min(rawStatementDay, new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate());
   const day = d.getDate();
   let endMonth = d.getMonth();
   let endYear = d.getFullYear();
@@ -4583,10 +4584,11 @@ const getCycleRange = (card, cycleKey) => {
     dueDay,
     statementDay
   } = getCardCycleParams(card);
-  const cycleStart = new Date(y, m - 2, statementDay);
-  const cycleEnd = new Date(y, m - 1, statementDay - 1);
-  const statementDate = new Date(y, m - 1, statementDay);
-  const dueDate = new Date(y, dueDay < statementDay ? m : m - 1, dueDay);
+  const clampD = (yy, mm, dd) => new Date(yy, mm, Math.min(dd, new Date(yy, mm + 1, 0).getDate()));
+  const cycleStart = clampD(y, m - 2, statementDay);
+  const statementDate = clampD(y, m - 1, statementDay);
+  const cycleEnd = new Date(statementDate.getFullYear(), statementDate.getMonth(), statementDate.getDate() - 1);
+  const dueDate = clampD(y, dueDay < statementDay ? m : m - 1, dueDay);
   return {
     cycleStart,
     cycleEnd,
@@ -5182,7 +5184,7 @@ const migrateCards = cards => {
       const dueD = dueMatch ? parseInt(dueMatch[1], 10) : 25;
       result.statementDay = dueD > 20 ? dueD - 20 : Math.min(28, dueD + 10);
     }
-    result.statementDay = Math.min(28, Math.max(1, safeNumber(result.statementDay, 5)));
+    result.statementDay = Math.min(31, Math.max(1, safeNumber(result.statementDay, 5)));
     if (result.apr === undefined) result.apr = 18;
     if (result.lateFeeAmount === undefined) result.lateFeeAmount = 200;
     if (result.gracePeriodDays === undefined) result.gracePeriodDays = 20;
@@ -5216,7 +5218,7 @@ const migrateCards = cards => {
         dueDate: "10 من الشهر التالي"
       },
       4: {
-        statementDay: 1,
+        statementDay: 30,
         dueDay: 25,
         cycleType: "next-month-due",
         dueDate: "25 من الشهر التالي"
@@ -13380,7 +13382,7 @@ const WalletsAndCardsView = memo(({
         openingDebtDate: getLocalISODate(),
         openingDate: getLocalISODate(),
         cashbackRate: safeNumber(newCard.cashbackRate, 1),
-        statementDay: Math.min(28, Math.max(1, safeNumber(newCard.statementDay, 5))),
+        statementDay: Math.min(31, Math.max(1, safeNumber(newCard.statementDay, 5))),
         apr: safeNumber(newCard.apr, 18),
         lateFeeAmount: safeNumber(newCard.lateFeeAmount, 200),
         gracePeriodDays: safeNumber(newCard.gracePeriodDays, 20),
@@ -16794,6 +16796,273 @@ const LoansView = memo(function LoansView(props) {
     className: "btn btn-primary w-full py-2.5 text-sm"
   }, React.createElement("span", null, "إضافة")))));
 });
+const SIM_DAY = 86400000;
+const simClampDate = (y, m, day) => new Date(y, m, Math.min(day, new Date(y, m + 1, 0).getDate()));
+const simIsPlanPurchase = t => !!t && (t.source === "installment-purchase" || !!t.linkedPlanId || !!t.installmentPlanId);
+const simBelongsToCard = (t, card) => {
+  const subCards = Array.isArray(card.subCardLast4) ? card.subCardLast4 : [];
+  const hasLink = t.linkedCardId !== undefined && t.linkedCardId !== null && t.linkedCardId !== "";
+  if (hasLink) return sameCardId(t.linkedCardId, card.id);
+  if (t.cardLast4 && subCards.includes(t.cardLast4)) return true;
+  return t.method === getCardMethod(card);
+};
+const simIsPurchase = (t, card) => {
+  if (!t || t.status === "void" || t.source === "void" || t.source === "carryover" || t.source === "card-forecast") return false;
+  if (isCarryoverMarker(t) || isHanyPurchaseTx(t) || isHanySettleTx(t) || t.method === HANY_TAB_METHOD) return false;
+  if (!simBelongsToCard(t, card) || isCardPaymentTx(t, card.id)) return false;
+  if (t.source === "card-payment-plan") return false;
+  return t.type === "expense";
+};
+const ACCOUNT_LABELS_SIM = {
+  cib_savings: "CIB توفير 8238",
+  aaib_savings: "AAIB توفير 2106",
+  cash: "كاش"
+};
+const simulateCardsAndAccounts = ({
+  data,
+  transactions,
+  cards,
+  balances,
+  todayISO,
+  selectedYear,
+  selectedMonth,
+  months = 6,
+  oneOffLimit = 5000
+}) => {
+  const today = dayStart(parseISODate(todayISO) || new Date());
+  const startIdx = Math.max(0, getMonthIndex(selectedMonth));
+  const horizonEnd = new Date(selectedYear, startIdx + months, 0);
+  const txs = (transactions || []).filter(t => t && t.status !== "void" && t.source !== "void");
+  const ISO = d => getLocalISODate(d);
+  const todayStr = ISO(today);
+  const activeCards = (cards || []).filter(c => c && c.status !== "closed" && c.active !== false);
+  const payments = [];
+  const oneOffs = [];
+  const cardInfo = {};
+  activeCards.forEach(card => {
+    const {
+      dueDay,
+      statementDay
+    } = getCardCycleParams(card);
+    const cardTxs = txs.filter(t => simBelongsToCard(t, card));
+    const purchases = cardTxs.filter(t => simIsPurchase(t, card));
+    const refunds = cardTxs.filter(t => t.type === "income" && !isCardPaymentTx(t, card.id) && !isHanySettleTx(t) && t.status !== "pending");
+    const winStart = new Date(today.getTime() - 90 * SIM_DAY);
+    const paidRecent = purchases.filter(t => {
+      const d = parseISODate(t.date);
+      return t.status === "paid" && d && d >= winStart && d <= today && !simIsPlanPurchase(t);
+    });
+    const firstSeen = cardTxs.reduce((mn, t) => {
+      const d = parseISODate(t.date);
+      return t.status === "paid" && d && d < mn ? d : mn;
+    }, today);
+    const coverStart = new Date(Math.max(winStart.getTime(), firstSeen.getTime()));
+    const coverDays = Math.max(14, Math.round((today - coverStart) / SIM_DAY));
+    let runTotal = 0;
+    paidRecent.forEach(t => {
+      if (safeNumber(t.amount) >= oneOffLimit) oneOffs.push({
+        cardId: card.id,
+        last4: card.last4,
+        date: t.date,
+        amount: safeNumber(t.amount),
+        description: t.description || ""
+      });else runTotal += safeNumber(t.amount);
+    });
+    const perDay = runTotal / coverDays;
+    const cardPayRows = cardTxs.filter(t => isCardPaymentTx(t, card.id) && t.type === "expense");
+    const pendingRows = cardPayRows.filter(t => t.status === "pending").sort((a, b) => String(a.date).localeCompare(String(b.date)));
+    const paidRows = cardPayRows.filter(t => t.status === "paid").sort((a, b) => String(b.date).localeCompare(String(a.date)));
+    const payAcct = (pendingRows.find(t => ACCOUNT_KEYS.includes(t.method)) || paidRows.find(t => ACCOUNT_KEYS.includes(t.method)) || {}).method || "cib_savings";
+    const pred = (() => {
+      try {
+        return computeCardPaymentPrediction(data, card, today);
+      } catch (e) {
+        return null;
+      }
+    })();
+    const predDue = pred && pred.nextDueDateISO ? pred.nextDueDateISO : null;
+    const cycles = [];
+    for (let k = -2; k <= months + 2; k++) {
+      const base = new Date(today.getFullYear(), today.getMonth() + k, 1);
+      const y = base.getFullYear(),
+        m = base.getMonth();
+      const S = simClampDate(y, m, statementDay);
+      const prevS = simClampDate(y, m - 1, statementDay);
+      const D = simClampDate(y, dueDay < statementDay ? m + 1 : m, dueDay);
+      if (D < today || D > horizonEnd) continue;
+      cycles.push({
+        S,
+        prevS,
+        D,
+        key: `${y}-${String(m + 1).padStart(2, "0")}`
+      });
+    }
+    cycles.sort((a, b) => a.D - b.D);
+    cycles.forEach((cy, idx) => {
+      const prevD = idx > 0 ? cycles[idx - 1].D : new Date(0);
+      const rows = pendingRows.filter(t => {
+        const d = parseISODate(t.date);
+        if (!d) return false;
+        return (idx === 0 ? true : d > prevD) && d <= cy.D;
+      });
+      const rowsSum = rows.reduce((s, t) => s + safeNumber(t.amount), 0);
+      const closed = cy.S <= today;
+      let charges = 0,
+        projected = 0,
+        installments = 0,
+        known = 0;
+      if (closed) {
+        known = pred && predDue === ISO(cy.D) ? Math.max(0, safeNumber(pred.totalMandatory)) : 0;
+      } else {
+        known = purchases.filter(t => {
+          const d = parseISODate(t.date);
+          return d && d >= cy.prevS && d < cy.S && !simIsPlanPurchase(t);
+        }).reduce((s, t) => s + safeNumber(t.amount), 0) - refunds.filter(t => {
+          const d = parseISODate(t.date);
+          return d && d >= cy.prevS && d < cy.S;
+        }).reduce((s, t) => s + safeNumber(t.amount), 0);
+        const from = new Date(Math.max(cy.prevS.getTime(), today.getTime() + SIM_DAY));
+        const days = Math.max(0, Math.round((cy.S - from) / SIM_DAY));
+        projected = days * perDay;
+        installments = (data?.cardInstallments || []).filter(p => p && sameCardId(p.cardId, card.id) && p.status !== "cancelled" && !p.completed && isPlanDueInCycle(p, cy.key, cy.D)).reduce((s, p) => s + safeNumber(p.monthlyAmount), 0);
+        charges = Math.max(0, known + projected + installments);
+      }
+      const amount = closed ? rowsSum > 0 ? rowsSum : known : Math.max(rowsSum, charges);
+      const firstRowDate = rows.length ? rows.map(t => t.date).sort()[0] : null;
+      const payDate = firstRowDate ? firstRowDate < todayStr ? todayStr : firstRowDate : ISO(cy.D);
+      if (amount < 0.5) return;
+      payments.push({
+        cardId: card.id,
+        last4: card.last4,
+        cardName: card.name,
+        bank: card.bank,
+        statementDate: ISO(cy.S),
+        dueDate: ISO(cy.D),
+        payDate,
+        appEstimate: closed ? known : charges,
+        amount: Math.round(amount * 100) / 100,
+        account: payAcct,
+        closed,
+        fromRows: rowsSum > 0 && rowsSum >= (closed ? known : charges),
+        parts: {
+          known,
+          projected,
+          installments,
+          rowsSum
+        }
+      });
+    });
+    cardInfo[card.id] = {
+      perDay,
+      payAcct,
+      runMonthly: perDay * 30
+    };
+  });
+  const accts = {};
+  ["cib_savings", "aaib_savings"].forEach(k => {
+    accts[k] = {
+      key: k,
+      start: safeNumber(balances?.[k]),
+      bal: safeNumber(balances?.[k]),
+      min: safeNumber(balances?.[k]),
+      minDate: todayStr,
+      monthEnd: {}
+    };
+  });
+  const events = [];
+  txs.forEach(t => {
+    if (t.status !== "pending" || !accts[t.method]) return;
+    const f = classifyFlow(t);
+    if (f !== FLOW.INCOME && f !== FLOW.LOAN_INSTALLMENT && f !== FLOW.TRANSFER_IN && f !== FLOW.TRANSFER_OUT) return;
+    const d = parseISODate(t.date);
+    if (!d) return;
+    const when = d < today ? todayStr : t.date;
+    if (parseISODate(when) > horizonEnd) return;
+    const sign = t.type === "income" ? 1 : -1;
+    events.push({
+      date: when,
+      order: sign > 0 ? 0 : 2,
+      delta: sign * safeNumber(t.amount),
+      account: t.method,
+      kind: "flow",
+      label: t.description || t.category || ""
+    });
+  });
+  Object.keys(accts).forEach(acc => {
+    for (let i = 0; i < months; i++) {
+      const {
+        year,
+        month
+      } = addMonthsToYM(selectedYear, selectedMonth, i);
+      const avg = computeMonthlyAverage(txs, selectedYear, selectedMonth, 3, t => t.method === acc && classifyFlow(t) === FLOW.CASH_EXPENSE);
+      const monthTxs = txs.filter(t => t.month === month && (t.year || 2026) === year && t.method === acc && classifyFlow(t) === FLOW.CASH_EXPENSE);
+      const planned = monthTxs.filter(t => t.status === "pending").reduce((s, t) => s + safeNumber(t.amount), 0);
+      const paidNow = i === 0 ? monthTxs.filter(t => t.status === "paid").reduce((s, t) => s + safeNumber(t.amount), 0) : 0;
+      const amt = Math.max(planned, avg - paidNow);
+      if (amt < 0.5) continue;
+      const mid = simClampDate(year, getMonthIndex(month), 15);
+      const d = mid <= today ? new Date(today.getTime() + SIM_DAY) : mid;
+      if (d > horizonEnd) continue;
+      events.push({
+        date: ISO(d),
+        order: 2,
+        delta: -amt,
+        account: acc,
+        kind: "cash",
+        label: "مصاريف يومية متوقعة"
+      });
+    }
+  });
+  payments.forEach(p => {
+    if (accts[p.account]) events.push({
+      date: p.payDate,
+      order: 3,
+      delta: -p.amount,
+      account: p.account,
+      kind: "card",
+      pay: p
+    });
+  });
+  events.sort((a, b) => a.date.localeCompare(b.date) || a.order - b.order);
+  const shortfalls = [];
+  events.forEach(ev => {
+    const a = accts[ev.account];
+    a.bal += ev.delta;
+    if (a.bal < a.min) {
+      a.min = a.bal;
+      a.minDate = ev.date;
+    }
+    if (ev.kind === "card") {
+      ev.pay.balanceAfter = a.bal;
+      ev.pay.short = a.bal < 0 ? -a.bal : 0;
+      if (a.bal < 0) shortfalls.push({
+        ...ev.pay
+      });
+    }
+    a.monthEnd[ev.date.slice(0, 7)] = a.bal;
+  });
+  payments.sort((a, b) => a.dueDate.localeCompare(b.dueDate) || a.payDate.localeCompare(b.payDate));
+  const byMonth = {};
+  payments.forEach(p => {
+    const k = p.dueDate.slice(0, 7);
+    byMonth[k] = (byMonth[k] || 0) + p.amount;
+  });
+  const accountWarnings = Object.values(accts).filter(a => a.min < 0).map(a => ({
+    key: a.key,
+    min: a.min,
+    minDate: a.minDate
+  }));
+  return {
+    payments,
+    accounts: accts,
+    shortfalls,
+    accountWarnings,
+    oneOffs,
+    cardInfo,
+    payByMonth: byMonth,
+    oneOffLimit
+  };
+};
 const LongTermForecastContent = memo(function LongTermForecastContent({
   data,
   transactions,
@@ -16812,6 +17081,8 @@ const LongTermForecastContent = memo(function LongTermForecastContent({
   const [showSettings, setShowSettings] = useState(false);
   const [includePending, setIncludePending] = useState(true);
   const [includePlanned, setIncludePlanned] = useState(true);
+  const [oneOffLimitInput, setOneOffLimitInput] = useState("");
+  const [showAllPayments, setShowAllPayments] = useState(false);
   const todayISO = getLocalISODate();
   const currentLiquidity = liquidityDual.comprehensive;
   const currentCardDebt = useMemo(() => computeTotalCardDebtNet(data), [data]);
@@ -16874,6 +17145,19 @@ const LongTermForecastContent = memo(function LongTermForecastContent({
       return target >= start && target < start + n ? sum + safeNumber(pl.monthlyAmount) : sum;
     }, 0);
   };
+  const oneOffLimit = oneOffLimitInput !== "" ? Math.max(0, parseNumberInput(oneOffLimitInput)) : 5000;
+  const sim = useMemo(() => simulateCardsAndAccounts({
+    data,
+    transactions,
+    cards,
+    balances: liveBalances,
+    todayISO,
+    selectedYear,
+    selectedMonth,
+    months: 6,
+    oneOffLimit
+  }), [data, transactions, cards, liveBalances, todayISO, selectedYear, selectedMonth, oneOffLimit]);
+  const simRunMonthly = useMemo(() => Object.values(sim.cardInfo).reduce((s, c) => s + safeNumber(c.runMonthly), 0), [sim]);
   const forecast = useMemo(() => {
     const months = [];
     let prevMonthCardSpend = 0;
@@ -16932,8 +17216,8 @@ const LongTermForecastContent = memo(function LongTermForecastContent({
         const plannedCashExp = safeNumber(p.expectedCashExpenses);
         inc = flows.pendingIncome > 0.01 ? flows.pendingIncome : includePlanned ? plannedIncome > 0 ? plannedIncome : recurringAgg.income : recurringAgg.income;
         cashExp = Math.max(flows.pendingCashExpense > 0.01 ? flows.pendingCashExpense : includePlanned ? plannedCashExp > 0 ? plannedCashExp : recurringAgg.cashExpense : recurringAgg.cashExpense, autoAverages.cashExpense);
-        cardSpend = Math.max(flows.pendingCardSpending > 0.01 ? flows.pendingCardSpending : recurringAgg.cardSpend, baseCardSpending);
-        cardPay = cardPaymentOverride !== "" ? Math.max(flows.pendingCardPayment || 0, baseCardPayment) : Math.max(flows.pendingCardPayment || 0, installmentsDueIn(year, month)) + prevMonthCardSpend;
+        cardSpend = cardSpendingOverride !== "" ? baseCardSpending : simRunMonthly + safeNumber(flows.pendingCardSpending);
+        cardPay = cardPaymentOverride !== "" ? Math.max(flows.pendingCardPayment || 0, baseCardPayment) : safeNumber(sim.payByMonth[`${year}-${String(getMonthIndex(month) + 1).padStart(2, "0")}`]);
         const paidThisMonth = flows.paidLoanInstallment > 0;
         if (!paidThisMonth) {
           loanInst = flows.pendingLoanInstallment || activeLoanInstallments || recurringAgg.loanInstallment || 0;
@@ -16982,7 +17266,7 @@ const LongTermForecastContent = memo(function LongTermForecastContent({
       hanyPayable = newHanyPayable;
     }
     return months;
-  }, [transactions, selectedMonth, selectedYear, monthlyPlans, currentLiquidity, currentCardDebt, currentLoanDebt, currentHanyPayable, baseCardPayment, cardPaymentOverride, data, baseCardSpending, baseHanyPurchase, autoAverages.hanySettle, autoAverages.cashExpense, recurringAgg, activeLoanInstallments, includePending, includePlanned, todayISO]);
+  }, [transactions, selectedMonth, selectedYear, monthlyPlans, currentLiquidity, currentCardDebt, currentLoanDebt, currentHanyPayable, baseCardPayment, cardPaymentOverride, cardSpendingOverride, sim, simRunMonthly, data, baseCardSpending, baseHanyPurchase, autoAverages.hanySettle, autoAverages.cashExpense, recurringAgg, activeLoanInstallments, includePending, includePlanned, todayISO]);
   const chartData = forecast.map(f => ({
     name: f.month.slice(0, 3),
     السيولة: Math.round(f.endLiquidity),
@@ -17052,7 +17336,19 @@ const LongTermForecastContent = memo(function LongTermForecastContent({
     className: "flex-1"
   }, React.createElement("p", {
     className: "text-xs font-black"
-  }, "استخدم الخطة الشهرية"))), React.createElement("div", {
+  }, "استخدم الخطة الشهرية"))), React.createElement("div", null, React.createElement("label", {
+    className: "text-[11px] font-bold block mb-1",
+    style: {
+      color: "var(--text-muted)"
+    }
+  }, "مشتريات كارت بقيمة أكبر من (تُستثنى من معدل الصرف كأنها لمرة واحدة)"), React.createElement("input", {
+    type: "text",
+    inputMode: "decimal",
+    className: "input-field input-num text-sm text-center font-bold",
+    value: oneOffLimitInput,
+    onChange: e => setOneOffLimitInput(e.target.value),
+    placeholder: "تلقائي: 5,000"
+  })), React.createElement("div", {
     className: "grid grid-cols-3 gap-2"
   }, React.createElement("div", null, React.createElement("label", {
     className: "text-[11px] font-bold block mb-1",
@@ -17100,7 +17396,7 @@ const LongTermForecastContent = memo(function LongTermForecastContent({
     style: {
       color: "var(--text-secondary)"
     }
-  }, "ℹ️ سداد البطاقات في الأشهر القادمة = الأقساط المجدولة + مشتريات الشهر السابق (مش متوسط سداد). مشتريات البطاقة والكاش من متوسط الصرف الفعلي (بيشمل مشتريات غير متكررة). القرض بينتهي حسب جدول أقساطه. عدّل الأرقام من الإعدادات لو الشهر غير عادي.")), alerts.map((a, i) => React.createElement("div", {
+  }, "ℹ️ التنبؤ بيحاكي كل كارت: كل كشف (مشتريات الدورة الفعلية + المتوقعة من معدل صرفك من غير المشتريات الكبيرة + أقساط الدورة) يتسدد يوم استحقاقه من حسابه، وبنتأكد إن الحساب يكفي. القرض بينتهي حسب جدول أقساطه. الكاش والدخل من القيود المعلقة + متوسط الصرف.")), alerts.map((a, i) => React.createElement("div", {
     key: i,
     className: "card",
     style: {
@@ -17208,6 +17504,99 @@ const LongTermForecastContent = memo(function LongTermForecastContent({
     radius: [4, 4, 0, 0],
     barSize: 18
   }))))), React.createElement("div", {
+    className: "card space-y-2"
+  }, React.createElement("h3", {
+    className: "font-black text-sm"
+  }, "💳 جدول سداد الكروت (حسب الكشف)"), React.createElement("p", {
+    className: "text-[10px]",
+    style: {
+      color: "var(--text-muted)"
+    }
+  }, "كل كشف = مشتريات الدورة (الفعلية + المتوقعة من معدلك) + أقساط الدورة، ويتسدد يوم الاستحقاق من الحساب المذكور."), sim.payments.length === 0 && React.createElement("p", {
+    className: "text-xs",
+    style: {
+      color: "var(--text-muted)"
+    }
+  }, "مفيش استحقاقات قادمة."), (showAllPayments ? sim.payments : sim.payments.slice(0, 8)).map((p, i) => React.createElement("div", {
+    key: i,
+    className: "p-2 rounded-lg flex items-center justify-between gap-2",
+    style: {
+      background: "var(--bg-muted)"
+    }
+  }, React.createElement("div", {
+    className: "min-w-0"
+  }, React.createElement("p", {
+    className: "text-xs font-black truncate"
+  }, p.bank, " ", p.cardName, " • ", p.last4), React.createElement("p", {
+    className: "text-[10px]",
+    style: {
+      color: "var(--text-muted)"
+    }
+  }, "استحقاق ", p.dueDate, " · كشف ", p.statementDate, p.closed ? "" : " (لسه مفتوح، تقديري)", p.payDate !== p.dueDate ? ` · مخطط يتدفع ${p.payDate}` : "", " · من ", ACCOUNT_LABELS_SIM[p.account] || p.account, p.fromRows && p.closed && Math.abs(p.appEstimate - p.amount) > 1 ? ` · تقدير التطبيق ${fmt(p.appEstimate)}` : "")), React.createElement("div", {
+    className: "text-left shrink-0"
+  }, React.createElement("p", {
+    className: "text-sm font-black money tabular text-blue-600"
+  }, fmt(p.amount)), React.createElement("p", {
+    className: `text-[10px] font-bold ${p.short > 0 ? "text-red-600" : "text-emerald-600"}`
+  }, p.short > 0 ? `⚠️ ناقص ${fmt(p.short)}` : `✓ يتبقى ${fmt(p.balanceAfter || 0)}`)))), sim.payments.length > 8 && React.createElement("button", {
+    onClick: () => setShowAllPayments(!showAllPayments),
+    className: "btn btn-secondary text-xs w-full"
+  }, showAllPayments ? "عرض أقل" : `عرض كل الاستحقاقات (${sim.payments.length})`)), React.createElement("div", {
+    className: "card space-y-2"
+  }, React.createElement("h3", {
+    className: "font-black text-sm"
+  }, "🏦 رصيد الحسابات المتوقع"), React.createElement("div", {
+    className: "grid grid-cols-2 gap-2"
+  }, Object.values(sim.accounts).map(a => React.createElement("div", {
+    key: a.key,
+    className: "p-2 rounded-lg",
+    style: {
+      background: "var(--bg-muted)"
+    }
+  }, React.createElement("p", {
+    className: "text-[10px] font-bold",
+    style: {
+      color: "var(--text-muted)"
+    }
+  }, ACCOUNT_LABELS_SIM[a.key] || a.key), React.createElement("p", {
+    className: "text-[10px]",
+    style: {
+      color: "var(--text-muted)"
+    }
+  }, "الآن ", fmt(a.start)), React.createElement("p", {
+    className: `text-sm font-black money tabular ${a.min < 0 ? "text-red-600" : "text-emerald-600"}`
+  }, "أدنى ", fmt(a.min)), React.createElement("p", {
+    className: "text-[9px]",
+    style: {
+      color: "var(--text-muted)"
+    }
+  }, a.minDate)))), sim.accountWarnings.map(w => React.createElement("div", {
+    key: w.key,
+    className: "p-2 rounded-lg",
+    style: {
+      background: "var(--danger-soft)"
+    }
+  }, React.createElement("p", {
+    className: "text-xs font-black text-red-700 dark:text-red-400"
+  }, "⚠️ ", ACCOUNT_LABELS_SIM[w.key] || w.key, " هينزل تحت الصفر لحد ", fmt(w.min), " يوم ", w.minDate))), sim.shortfalls.length > 0 && React.createElement("div", {
+    className: "p-2 rounded-lg",
+    style: {
+      background: "var(--danger-soft)"
+    }
+  }, React.createElement("p", {
+    className: "text-xs font-black text-red-700 dark:text-red-400"
+  }, "⚠️ سداد مش هيتغطى من الحساب المحدد"), sim.shortfalls.map((p, i) => React.createElement("p", {
+    key: i,
+    className: "text-[11px]",
+    style: {
+      color: "var(--text-secondary)"
+    }
+  }, p.payDate, ": ", p.bank, " ", p.last4, " ", fmt(p.amount), " من ", ACCOUNT_LABELS_SIM[p.account] || p.account, "، ناقص ", fmt(p.short), ". حوّل للحساب قبل التاريخ ده."))), sim.oneOffs.length > 0 && React.createElement("p", {
+    className: "text-[10px]",
+    style: {
+      color: "var(--text-muted)"
+    }
+  }, "استُثنيت من معدل الصرف (مشتريات كبيرة، لمرة واحدة): ", sim.oneOffs.map(o => `${o.date} ${fmt(o.amount)}`).join(" · "), ". معدل الصرف الشهري للكروت: ", fmt(simRunMonthly), ".")), React.createElement("div", {
     className: "space-y-3"
   }, React.createElement("h3", {
     className: "font-black text-sm"
@@ -19458,7 +19847,7 @@ const SettingsView = memo(({
         ...c,
         limit: safeNumber(c.limit),
         openingDebt: safeNumber(c.openingDebt),
-        statementDay: Math.min(28, Math.max(1, safeNumber(c.statementDay, 5))),
+        statementDay: Math.min(31, Math.max(1, safeNumber(c.statementDay, 5))),
         openingDebtDate: c.openingDebtDate || getLocalISODate(),
         openingDate: c.openingDate || getLocalISODate(),
         cashbackRate: safeNumber(c.cashbackRate, 0),
@@ -19901,7 +20290,7 @@ const SettingsView = memo(({
       type: "number",
       inputMode: "numeric",
       min: "1",
-      max: "28",
+      max: "31",
       value: card.statementDay || "",
       onChange: e => handleCardChange(card.id, "statementDay", e.target.value),
       className: "input-field input-num text-center text-xs py-2"
@@ -24804,7 +25193,7 @@ function App() {
         limit: safeNumber(editingCard.limit),
         availableBalance: Math.max(0, safeNumber(editingCard.limit) - safeNumber(editingCard.openingDebt)),
         openingDebt: safeNumber(editingCard.openingDebt),
-        statementDay: Math.min(28, Math.max(1, safeNumber(editingCard.statementDay, 5))),
+        statementDay: Math.min(31, Math.max(1, safeNumber(editingCard.statementDay, 5))),
         openingDebtDate: editingCard.openingDebtDate || getLocalISODate(),
         cashbackRate: safeNumber(editingCard.cashbackRate, 0),
         apr: safeNumber(editingCard.apr, 18),
@@ -26633,7 +27022,7 @@ function App() {
     type: "number",
     inputMode: "numeric",
     min: "1",
-    max: "28",
+    max: "31",
     className: "input-field text-sm text-center",
     value: editingCard.statementDay || "",
     onChange: e => dispatch({
