@@ -3192,9 +3192,17 @@ function getSunTimes(date, lat, lng, fajrAngle, ishaAngle) {
         const balances = computeBalancesAsOf(data, asOfDate);
         const liquidity = ACCOUNT_KEYS.reduce((s, k) => s + safeNumber(balances[k]), 0);
         const cardDebt = computeTotalCardDebtNet(data, asOfDate);
+        // المتبقي من القرض = الإجمالي - (المدفوع قبل دفتري + الأقساط المدفوعة فعلاً)، بنفس حساب صفحة الالتزامات (القيمة المخزنة remaining كانت قديمة)
+        const paidByLoan = (data?.transactions || []).reduce((acc, t) => {
+          if (t.linkedLoanId && t.status === "paid") {
+            const d = asOfDate ? parseISODate(t.date) : null;
+            if (!asOfDate || (d && d <= new Date(asOfDate))) acc[t.linkedLoanId] = (acc[t.linkedLoanId] || 0) + safeNumber(t.amount);
+          }
+          return acc;
+        }, {});
         const loanDebt = (data?.loans || [])
-          .filter((l) => !l.isReceivable && !l.autoMonthly)
-          .reduce((s, l) => s + Math.max(0, safeNumber(l.remaining ?? l.totalAmount)), 0);
+          .filter((l) => !l.isReceivable && l.type !== "receivable" && !l.autoMonthly)
+          .reduce((s, l) => s + Math.max(0, safeNumber(l.totalAmount) - (safeNumber(l.prePaidAmount) + (paidByLoan[l.id] || 0))), 0);
         const hanyPayable = computeHanyPayable(data, asOfDate);
         const totalLiabilities = cardDebt + loanDebt + hanyPayable;
         return {
