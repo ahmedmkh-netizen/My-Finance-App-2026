@@ -13416,10 +13416,21 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
           [updatedLoans],
         );
 
+        // هاني: إجمالي مشتريات الشهر (معلق + مدفوع، غير ملغي) - بيفضل معلق لحد آخر الشهر فمينفعش نعتمد على المدفوع بس
+        const hanyMonthTotal = (hy, hm) => (transactions || [])
+          .filter((t) => t && t.month === hm && (t.year || 2026) === hy && t.status !== "void" && classifyFlow(t) === FLOW.HANY_PURCHASE)
+          .reduce((sum, t) => sum + safeNumber(t.amount), 0);
+
         const autoAverages = useMemo(() => {
           const cardPay = computeMonthlyAverage(transactions, selectedYear, selectedMonth, 3, (t) => classifyFlow(t) === FLOW.CARD_PAYMENT || classifyFlow(t) === FLOW.LOAN_INSTALLMENT);
           const cardSpend = computeMonthlyAverage(transactions, selectedYear, selectedMonth, 3, (t) => classifyFlow(t) === FLOW.CARD_SPENDING);
-          const hanyPurchase = computeMonthlyAverage(transactions, selectedYear, selectedMonth, 3, (t) => classifyFlow(t) === FLOW.HANY_PURCHASE);
+          let hSum = 0, hCnt = 0;
+          for (let b = 1; b <= 3; b++) {
+            const { year: hy, month: hm } = addMonthsToYM(selectedYear, selectedMonth, -b);
+            const v = hanyMonthTotal(hy, hm);
+            if (v > 0.01) { hSum += v; hCnt++; }
+          }
+          const hanyPurchase = hCnt > 0 ? hSum / hCnt : 0;
           const hanySettle = computeMonthlyAverage(transactions, selectedYear, selectedMonth, 3, (t) => classifyFlow(t) === FLOW.HANY_SETTLE);
           const cashExp = computeMonthlyAverage(transactions, selectedYear, selectedMonth, 3, (t) => classifyFlow(t) === FLOW.CASH_EXPENSE);
           return { payment: Math.round(cardPay), spending: Math.round(cardSpend), cashExpense: Math.round(cashExp), hanyPurchase: Math.round(hanyPurchase), hanySettle: Math.round(hanySettle) };
@@ -13489,6 +13500,9 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
           let cardDebt = currentCardDebt;
           let loanDebt = currentLoanDebt;
           let hanyPayable = currentHanyPayable;
+          // فاتورة هاني للشهر اللي فات (اتسجلت + المتوقع) بتتسدد الشهر اللي بعده من حساب CIB توفير
+          const prevHM = addMonthsToYM(selectedYear, selectedMonth, -1);
+          let hanyPrevBill = hanyMonthTotal(prevHM.year, prevHM.month);
 
           for (let i = 0; i < 6; i++) {
             const { year, month } = addMonthsToYM(selectedYear, selectedMonth, i);
@@ -13557,6 +13571,17 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
             }
 
             prevMonthCardSpend = (i === 0 ? safeNumber(flows.paidCardSpending) : 0) + cardSpend;
+
+            {
+              // هاني: الرصيد بيتحرك. المسجل (معلق أو مدفوع) موجود أصلاً في الرصيد، فنضيف الباقي المتوقع بس
+              const recorded = hanyMonthTotal(year, month);
+              const plannedH = safeNumber(p.expectedHanyPurchases);
+              hanyPurchase = Math.max(0, Math.max(baseHanyPurchase, plannedH) - recorded);
+              const thisMonthBill = recorded + hanyPurchase;
+              const explicitSettle = flows.pendingHanySettle > 0.01 ? flows.pendingHanySettle : 0;
+              hanySettle = explicitSettle > 0 ? explicitSettle : Math.max(0, hanyPrevBill - safeNumber(flows.paidHanySettle));
+              hanyPrevBill = thisMonthBill;
+            }
 
             const effCardPay = Math.min(Math.max(0, cardPay), Math.max(0, cardDebt));
             const effLoanInst = Math.min(Math.max(0, loanInst), Math.max(0, loanDebt));
