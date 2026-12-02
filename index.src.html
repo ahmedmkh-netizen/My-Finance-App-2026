@@ -1873,6 +1873,12 @@
           .replace(/[أإآ]/g, "ا").replace(/ى/g, "ي").replace(/ة/g, "ه")
           .replace(/[\u064B-\u065F]/g, "").replace(/\s+/g, " ").trim().toLowerCase();
 
+      // بحث الأصناف: توحيد كل أنواع الهمزة (أ إ آ ؤ ئ ء) + ة/ه + ى/ي + التشكيل
+      const stripHamza = (t) =>
+        !t ? "" : t.toString().replace(/[أإآٱ]/g, "ا").replace(/ؤ/g, "و").replace(/ئ/g, "ي").replace(/ء/g, "");
+      const normalizeSearch = (t) =>
+        stripHamza(t).replace(/ة/g, "ه").replace(/ى/g, "ي").replace(/[\u064B-\u065F\u0640]/g, "").replace(/\s+/g, " ").trim().toLowerCase();
+
       const toEnglishDigits = (s) => {
         if (s === null || s === undefined) return s;
         const map = {
@@ -2284,16 +2290,16 @@ const DEFAULT_CARDS = [
 
       const HANY_QUICK_ITEMS = [
         "سجاير", "مارلبورو", "ميريت", "LM", "كليوباترا", "نكست", "وينستون",
-        "بيبسي", "كوكاكولا", "سفن أب", "ميرندا", "شويبس", "فيروز", "عصير جوافة",
-        "عصير مانجو", "شاي", "شاي أكياس", "نسكافيه", "قهوة", "سكر", "شيبسي",
+        "بيبسي", "كوكاكولا", "سفن اب", "ميرندا", "شويبس", "فيروز", "عصير جوافة",
+        "عصير مانجو", "شاي", "شاي اكياس", "نسكافيه", "قهوة", "سكر", "شيبسي",
         "شيتوس", "دوريتوس", "ليز", "بسكويت", "ويفر", "بيض", "لبن", "زبادي",
         "جبنة بيضاء", "جبنة رومي", "جبنة شيدر", "لانشون", "سوسيس", "توست",
-        "عيش فينو", "عيش بلدي", "زيت", "أرز", "مكرونة", "دقيق", "ملح", "عدس",
+        "عيش فينو", "عيش بلدي", "زيت", "ارز", "مكرونة", "دقيق", "ملح", "عدس",
         "فول", "حمص", "صلصة", "خل", "مربي", "عسل", "طحينة", "تونة", "زيتون",
-        "كاتشب", "مايونيز", "كمون", "فلفل أسود", "شطة", "بهارات", "خضار مشكل",
+        "كاتشب", "مايونيز", "كمون", "فلفل اسود", "شطة", "بهارات", "خضار مشكل",
         "بطاطس شيبسي مجمدة", "دجاج مجمد", "سمك مجمد", "صابون", "شامبو",
-        "معجون", "مناديل", "كلور", "فلاش", "ديتول", "مسحوق غسيل", "سائل أطباق",
-        "معطر", "كريم", "شوكولاتة", "بونبون", "آيس كريم",
+        "معجون", "مناديل", "كلور", "فلاش", "ديتول", "مسحوق غسيل", "سايل اطباق",
+        "معطر", "كريم", "شوكولاتة", "بونبون", "ايس كريم",
       ];
 
       // V94 — الكتالوج مصدر واحد: أصناف وأسعار محل هاني تُقرأ من finance_2026/catalog_data (نفس مصدر تطبيق العيلة)
@@ -17446,6 +17452,7 @@ const handleToggleAutoReminders = useCallback((v) => {
         const HANY_ALL_ITEMS = hanyCatalog.items;
         const HANY_PRICES = hanyCatalog.prices;
         const [showAllHanyItems, setShowAllHanyItems] = useState(false);
+        const [hanyItemSearch, setHanyItemSearch] = useState("");
         const [showQuickAddSheet, setShowQuickAddSheet] = useState(false);
         const [showMoreSheet, setShowMoreSheet] = useState(false);
         const [isAuthenticated, setIsAuthenticated] = useState(false);
@@ -19097,12 +19104,32 @@ useEffect(() => {
         };
 
         const isHanyShopCat = isHanyShopCategory(formData.category);
+        // الجزء الأخير اللي بيكتبه (بعد آخر + أو ,) = بحث تنبؤي في أصناف هاني (أي حرفين في أي مكان في الاسم)
+        const hanyTypedSegment = (() => {
+          const d = formData.description || "";
+          const seg = d.split(/[+,،]/).pop() || "";
+          return seg.trim();
+        })();
+        const hanySuggestions = (() => {
+          const q = normalizeSearch(hanyTypedSegment);
+          if (!q) return null;
+          return HANY_ALL_ITEMS.filter((it) => normalizeSearch(it).includes(q));
+        })();
         const appendQuickItem = (item) => {
           const current = formData.description || "";
-          const sep = current && !current.endsWith(" ") && !current.endsWith(",") ? " + " : "";
           const price = HANY_PRICES[item];
           const emptyAmount = formData.amount === "" || formData.amount === undefined || formData.amount === null;
-          dispatch({ type: "SET_FORM_DATA", payload: { ...formData, description: current + sep + item, ...(price && emptyAmount ? { amount: String(price) } : {}) } });
+          // لو في كلام مكتوب جزئي بيطابق الصنف، استبدله بالاسم الكامل بدل ما نكرر
+          let next;
+          const m = current.match(/^(.*?)([^+,،]*)$/s);
+          const seg = m ? m[2].trim() : "";
+          if (seg && normalizeSearch(item).includes(normalizeSearch(seg))) {
+            next = (m[1] || "") + (m[1] && !m[1].endsWith(" ") ? " " : "") + item;
+          } else {
+            const sep = current && !current.endsWith(" ") && !current.endsWith(",") ? " + " : "";
+            next = current + sep + item;
+          }
+          dispatch({ type: "SET_FORM_DATA", payload: { ...formData, description: next, ...(price && emptyAmount ? { amount: String(price) } : {}) } });
         };
 
         // ═══ V90 — Bottom Nav: 5 items only ═══
@@ -19480,7 +19507,7 @@ useEffect(() => {
                               </div>
                             </div>
                             <div className="quick-items-grid flex flex-wrap gap-1">
-                              {HANY_ALL_ITEMS.slice(0, 12).map((item) => (
+                              {(hanySuggestions || HANY_ALL_ITEMS.slice(0, 12)).slice(0, 30).map((item) => (
                                 <button key={item} type="button" onClick={() => appendQuickItem(item)} className="quick-chip" style={{ fontSize: "10px", padding: "4px 8px" }}>{item}</button>
                               ))}
                             </div>
@@ -19521,9 +19548,10 @@ useEffect(() => {
                       <button type="button" onClick={() => setShowAllHanyItems(false)} className="btn btn-ghost p-2"><X size={18} /></button>
                     </div>
                     <div className="p-4 overflow-y-auto scroll-hide flex-1" style={{ minHeight: 0 }}>
+                      <input type="text" className="input-field text-sm mb-3" placeholder="ابحث عن صنف..." value={hanyItemSearch} onChange={(e) => setHanyItemSearch(e.target.value)} />
                       <div className="flex flex-wrap gap-1.5">
-                        {HANY_ALL_ITEMS.map((item) => (
-                          <button key={item} type="button" onClick={() => { appendQuickItem(item); setShowAllHanyItems(false); }} className="quick-chip">{item}</button>
+                        {HANY_ALL_ITEMS.filter((it) => !hanyItemSearch.trim() || normalizeSearch(it).includes(normalizeSearch(hanyItemSearch))).map((item) => (
+                          <button key={item} type="button" onClick={() => { appendQuickItem(item); setShowAllHanyItems(false); setHanyItemSearch(""); }} className="quick-chip">{item}</button>
                         ))}
                       </div>
                     </div>
