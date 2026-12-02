@@ -13247,7 +13247,8 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
           const cardSpend = computeMonthlyAverage(transactions, selectedYear, selectedMonth, 3, (t) => classifyFlow(t) === FLOW.CARD_SPENDING);
           const hanyPurchase = computeMonthlyAverage(transactions, selectedYear, selectedMonth, 3, (t) => classifyFlow(t) === FLOW.HANY_PURCHASE);
           const hanySettle = computeMonthlyAverage(transactions, selectedYear, selectedMonth, 3, (t) => classifyFlow(t) === FLOW.HANY_SETTLE);
-          return { payment: Math.round(cardPay), spending: Math.round(cardSpend), hanyPurchase: Math.round(hanyPurchase), hanySettle: Math.round(hanySettle) };
+          const cashExp = computeMonthlyAverage(transactions, selectedYear, selectedMonth, 3, (t) => classifyFlow(t) === FLOW.CASH_EXPENSE);
+          return { payment: Math.round(cardPay), spending: Math.round(cardSpend), cashExpense: Math.round(cashExp), hanyPurchase: Math.round(hanyPurchase), hanySettle: Math.round(hanySettle) };
         }, [transactions, selectedYear, selectedMonth]);
 
         const baseCardPayment = cardPaymentOverride !== "" ? parseNumberInput(cardPaymentOverride) : autoAverages.payment;
@@ -13328,7 +13329,9 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
               hanySettle = futurePaidFlows.hanySettle + (usePend ? flows.pendingHanySettle : 0);
 
               if (cardPay < 0.01 && cardDebt > 0 && baseCardPayment > 0) cardPay = Math.min(baseCardPayment, cardDebt);
-              if (cardSpend < 0.01 && cardDebt > 0 && baseCardSpending > 0) cardSpend = baseCardSpending;
+              // باقي الشهر = متوسط الإنفاق الفعلي ناقص اللي اتصرف فعلاً (بدل ما نفترض إن الإنفاق المسجل المعلق بس هو الباقي)
+              if (baseCardSpending > 0) cardSpend = Math.max(cardSpend, baseCardSpending - safeNumber(flows.paidCardSpending));
+              if (autoAverages.cashExpense > 0) cashExp = Math.max(cashExp, autoAverages.cashExpense - safeNumber(flows.paidCashExpense));
               if (loanInst < 0.01 && activeLoanInstallments > 0) loanInst = Math.min(activeLoanInstallments, loanDebt);
               if (hanyPurchase < 0.01 && baseHanyPurchase > 0) hanyPurchase = baseHanyPurchase;
               if (hanySettle < 0.01 && hanyPayable > 0 && autoAverages.hanySettle > 0) hanySettle = Math.min(autoAverages.hanySettle, hanyPayable);
@@ -13336,9 +13339,10 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
               const plannedIncome = safeNumber(p.expectedSalary) + safeNumber(p.expectedRent) + safeNumber(p.expectedCashback) + safeNumber(p.expectedEmakWE) + safeNumber(p.expectedZakat) + safeNumber(p.expectedCash);
               const plannedCashExp = safeNumber(p.expectedCashExpenses);
               inc = flows.pendingIncome > 0.01 ? flows.pendingIncome : includePlanned ? plannedIncome > 0 ? plannedIncome : recurringAgg.income : recurringAgg.income;
-              cashExp = flows.pendingCashExpense > 0.01 ? flows.pendingCashExpense : includePlanned ? plannedCashExp > 0 ? plannedCashExp : recurringAgg.cashExpense : recurringAgg.cashExpense;
-              cardSpend = flows.pendingCardSpending > 0.01 ? flows.pendingCardSpending : recurringAgg.cardSpend;
-              cardPay = flows.pendingCardPayment || baseCardPayment;
+              cashExp = Math.max(flows.pendingCashExpense > 0.01 ? flows.pendingCashExpense : includePlanned ? plannedCashExp > 0 ? plannedCashExp : recurringAgg.cashExpense : recurringAgg.cashExpense, autoAverages.cashExpense);
+              // الإنفاق الفعلي بالبطاقة أعلى بكتير من المعلق المسجل، فنستخدم الأكبر بين المعلق ومتوسط آخر 3 شهور
+              cardSpend = Math.max(flows.pendingCardSpending > 0.01 ? flows.pendingCardSpending : recurringAgg.cardSpend, baseCardSpending);
+              cardPay = Math.max(flows.pendingCardPayment || 0, baseCardPayment);
               // ✅ منع الخصم المزدوج لو القسط اتدفع خلاص الشهر ده
               const paidThisMonth = flows.paidLoanInstallment > 0;
               if (!paidThisMonth) {
@@ -13376,7 +13380,7 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
             liq = newLiquidity; cardDebt = newCardDebt; loanDebt = newLoanDebt; hanyPayable = newHanyPayable;
           }
           return months;
-        }, [transactions, selectedMonth, selectedYear, monthlyPlans, currentLiquidity, currentCardDebt, currentLoanDebt, currentHanyPayable, baseCardPayment, baseCardSpending, baseHanyPurchase, autoAverages.hanySettle, recurringAgg, activeLoanInstallments, includePending, includePlanned, todayISO]);
+        }, [transactions, selectedMonth, selectedYear, monthlyPlans, currentLiquidity, currentCardDebt, currentLoanDebt, currentHanyPayable, baseCardPayment, baseCardSpending, baseHanyPurchase, autoAverages.hanySettle, autoAverages.cashExpense, recurringAgg, activeLoanInstallments, includePending, includePlanned, todayISO]);
 
         const chartData = forecast.map((f) => ({
           name: f.month.slice(0, 3),
@@ -13437,6 +13441,12 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
                 </div>
               </div>
             )}
+
+            <div className="card p-2.5" style={{ background: "var(--bg-muted)" }}>
+              <p className="text-[10px] font-bold" style={{ color: "var(--text-secondary)" }}>
+                ℹ️ الأشهر القادمة مبنية على القيود المعلقة + متوسط الصرف والسداد الفعلي لآخر {autoAverages.spending > 0 ? "شهور مسجلة" : "شهر"} (بيشمل مشتريات غير متكررة). عدّل الأرقام من الإعدادات لو الشهر غير عادي.
+              </p>
+            </div>
 
             {alerts.map((a, i) => (
               <div key={i} className="card" style={{ background: a.type === "danger" ? "var(--danger-soft)" : "var(--warning-soft)", borderColor: a.type === "danger" ? "var(--danger)" : "var(--warning)" }}>
@@ -13587,7 +13597,9 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
               items.push({
                 id: `card-${card.id}`, type: "card",
                 label: `💳 ${card.bank} - ${card.name} • ••••${card.last4}`,
-                amount: pred.totalMandatory, statementBalance: pred.statementBalance,
+                // لو فيه قيد معلق للسداد نعتمد مبلغه (المخطط فعلاً) بدل تقدير التطبيق، عشان ما نعدش نفس الالتزام بقيمة مختلفة
+                amount: existingPending ? safeNumber(existingPending.amount) : pred.totalMandatory,
+                estimate: pred.totalMandatory, statementBalance: pred.statementBalance,
                 installments: pred.installmentsThisMonth, minPayment: pred.minPayment,
                 dueDate: getLocalISODate(dueDate), urgency: pred.urgency,
                 daysUntilDue: pred.daysUntilDue, existingPendingId: existingPending?.id || null,
@@ -13609,7 +13621,8 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
               const dueDate = `${selectedYear}-${String(monthIdx + 1).padStart(2, "0")}-${String(dueDay).padStart(2, "0")}`;
               items.push({
                 id: `loan-${loan.id}`, type: "loan", label: `🏦 ${loan.name}`,
-                amount: safeNumber(loan.monthlyInstallment), dueDate, urgency: "normal",
+                amount: existingPending ? safeNumber(existingPending.amount) : safeNumber(loan.monthlyInstallment),
+                estimate: safeNumber(loan.monthlyInstallment), dueDate, urgency: "normal",
                 existingPendingId: existingPending?.id || null, method: "cash",
                 category: "الالتزامات البنكية والتمويلية", linkedLoanId: loan.id,
               });
@@ -13643,9 +13656,13 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
           const expenses = forecastItems.filter((i) => i.type === "card" || i.type === "loan" || i.type === "expense");
           const incomes = forecastItems.filter((i) => i.type === "income");
           const minRequired = expenses.reduce((s, i) => s + i.amount, 0);
-          const income = incomes.reduce((s, i) => s + i.amount, 0);
+          // الدخل المتوقع = قيود الدخل المعلقة في الشهر (الراتب وغيره) + المتكرر اللي لسه ما اتولدش
+          const pendingIncome = (transactions || [])
+            .filter((t) => t.status === "pending" && t.month === selectedMonth && (t.year || 2026) === selectedYear && classifyFlow(t) === FLOW.INCOME)
+            .reduce((s, t) => s + safeNumber(t.amount), 0);
+          const income = incomes.reduce((s, i) => s + i.amount, 0) + pendingIncome;
           return { minRequired, income, net: income - minRequired };
-        }, [forecastItems]);
+        }, [forecastItems, transactions, selectedMonth, selectedYear]);
 
         const generateEntries = useCallback(() => {
           if (generating) return;
@@ -13728,7 +13745,7 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
                   <div>
                     <h2 className="font-black text-sm">🔮 التنبؤ الشهري</h2>
                     <p className="text-[11px] mt-0.5" style={{ color: "var(--text-muted)" }}>
-                      {selectedMonth} {selectedYear} • {forecastItems.length} التزام متوقع
+                      {selectedMonth} {selectedYear} • {forecastItems.length} التزام متوقع • المبلغ المعروض هو القيد المعلق لو موجود
                     </p>
                   </div>
                 </div>
@@ -13766,7 +13783,7 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
                 <div className="p-2.5 rounded-xl text-center" style={{ background: "var(--bg-card)" }}>
                   <p className="text-[9px] font-bold" style={{ color: "var(--text-muted)" }}>صافي</p>
                   <p className={`text-sm font-black money tabular mt-0.5 ${totals.net >= 0 ? "text-blue-600" : "text-amber-600"}`}>
-                    {totals.net >= 0 ? "+" : ""}{fmtShort(totals.net)}
+                    {totals.net >= 0 ? "+" : "-"}{fmtShort(Math.abs(totals.net))}
                   </p>
                 </div>
               </div>
@@ -13817,6 +13834,7 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
                               <p className="text-[9px] mt-0.5" style={{ color: "var(--text-muted)" }}>
                                 {item.dueDate}
                                 {hasExisting && <span className="text-emerald-600 font-black mr-1">• ✅ قيد معلق موجود</span>}
+                              {hasExisting && Math.abs(safeNumber(item.estimate) - item.amount) > 1 && <span className="mr-1" style={{ color: "var(--text-muted)" }}>• تقدير التطبيق {fmt(item.estimate)}</span>}
                               </p>
                             </div>
                           </div>
@@ -13868,7 +13886,7 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
 
             <div className="sub-tab-switcher">
               <button onClick={() => setTab("monthly")} className={`sub-tab-btn ${tab === "monthly" ? "active" : ""}`}>
-                <CalendarDays size={14} /> الشهر القادم
+                <CalendarDays size={14} /> الشهر الحالي
               </button>
               <button onClick={() => setTab("longterm")} className={`sub-tab-btn ${tab === "longterm" ? "active" : ""}`}>
                 <LineChart size={14} /> 6 شهور قادمة
