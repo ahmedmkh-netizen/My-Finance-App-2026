@@ -27,7 +27,7 @@ module.exports = function (srcPath, extraBody) {
     slice("const computeCardDebt = (data, card", "const computeCardAvailable"),
     slice("/* ═══════════════ CARD INSTALLMENTS ENGINE", "/* ═══════════════ MIGRATION V90"),
     extraBody || "",
-    "return {computeProjection: typeof _projection === \"undefined\" ? undefined : _projection,computeCardPaymentPrediction,buildCardStatementEngine,computeCardDebt,computeCardInstallmentsInfo,getCycleKeyForDate,getCycleRange};",
+    "return {computeReceivables: typeof _receivables === \"undefined\" ? undefined : _receivables, computeProjection: typeof _projection === \"undefined\" ? undefined : _projection,computeCardPaymentPrediction,buildCardStatementEngine,computeCardDebt,computeCardInstallmentsInfo,getCycleKeyForDate,getCycleRange};",
   ];
   return new Function(parts.join("\n"))();
 };

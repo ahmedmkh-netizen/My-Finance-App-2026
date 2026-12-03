@@ -4131,6 +4131,42 @@ const computeNetWorth = (data, asOfDate = null) => {
     balances
   };
 };
+const computeReceivables = (data, afterDate) => {
+  const upper = afterDate instanceof Date ? afterDate : endOfToday();
+  const target = upper;
+  const rec = {};
+  (data?.recurringItems || []).forEach(r => {
+    if (!r || r.active === false || r.type !== "income" || !/قسط/.test(r.title || "") || !r.endMonth) return;
+    const [ey, em] = String(r.endMonth).split("-").map(Number);
+    if (!ey || !em) return;
+    let y = target.getFullYear(),
+      m = target.getMonth() + 1,
+      count = 0,
+      last = null;
+    while (y < ey || y === ey && m <= em) {
+      const lastDay = new Date(y, m, 0).getDate();
+      const when = new Date(y, m - 1, Math.min(safeNumber(r.day, 1) || 1, lastDay), 12);
+      if (when > upper) {
+        count += 1;
+        last = `${y}-${String(m).padStart(2, "0")}`;
+      }
+      m += 1;
+      if (m > 12) {
+        m = 1;
+        y += 1;
+      }
+    }
+    if (count > 0) rec[r.id] = {
+      id: r.id,
+      name: (r.title || "").replace(/\s*\(.*\)\s*$/, ""),
+      count,
+      monthly: safeNumber(r.amount),
+      amount: count * safeNumber(r.amount),
+      last
+    };
+  });
+  return Object.values(rec);
+};
 const computeProjection = (data, targetISO) => {
   const target = parseISODate(targetISO);
   if (!target) return null;
@@ -4172,31 +4208,7 @@ const computeProjection = (data, targetISO) => {
   const loanDebt = Math.max(0, nowLoanDebt - loanPaidByPlan);
   const hanyPayable = computeHanyPayable(sim, upper);
   const totalLiabilities = cardDebt + loanDebt + hanyPayable;
-  const rec = {};
-  (data?.recurringItems || []).forEach(r => {
-    if (!r || r.active === false || r.type !== "income" || !/قسط/.test(r.title || "") || !r.endMonth) return;
-    const [ey, em] = String(r.endMonth).split("-").map(Number);
-    if (!ey || !em) return;
-    let y = target.getFullYear(),
-      m = target.getMonth() + 1,
-      count = 0;
-    while (y < ey || y === ey && m <= em) {
-      const lastDay = new Date(y, m, 0).getDate();
-      const when = new Date(y, m - 1, Math.min(safeNumber(r.day, 1) || 1, lastDay), 12);
-      if (when > upper) count += 1;
-      m += 1;
-      if (m > 12) {
-        m = 1;
-        y += 1;
-      }
-    }
-    if (count > 0) rec[r.id] = {
-      name: (r.title || "").replace(/\s*\(.*\)\s*$/, ""),
-      count,
-      amount: count * safeNumber(r.amount)
-    };
-  });
-  const receivables = Object.values(rec);
+  const receivables = computeReceivables(data, upper);
   const receivablesTotal = receivables.reduce((s, r) => s + r.amount, 0);
   return {
     target: targetISO,
@@ -12279,6 +12291,39 @@ const ProjectionCard = memo(({
     }
   }, "اختار تاريخ.")));
 });
+const ReceivablesCard = memo(({
+  data
+}) => {
+  const list = useMemo(() => computeReceivables(data, endOfToday()), [data]);
+  const total = list.reduce((s, r) => s + r.amount, 0);
+  if (!list.length) return null;
+  return React.createElement("div", {
+    className: "card py-3"
+  }, React.createElement("div", {
+    className: "flex items-center justify-between mb-2"
+  }, React.createElement("span", {
+    className: "text-xs font-black"
+  }, "⬅️ مستحقاتك عند الناس"), React.createElement("span", {
+    className: "text-xs font-black money tabular text-emerald-600"
+  }, fmt(total), " ج.م")), list.map(r => React.createElement("div", {
+    key: r.id,
+    className: "flex items-center justify-between py-1.5",
+    style: {
+      borderTop: "1px solid var(--border)"
+    }
+  }, React.createElement("div", {
+    className: "min-w-0"
+  }, React.createElement("p", {
+    className: "text-[11px] font-bold truncate"
+  }, r.name), React.createElement("p", {
+    className: "text-[10px]",
+    style: {
+      color: "var(--text-muted)"
+    }
+  }, "باقي ", r.count, " قسط × ", fmt(r.monthly), " • آخر قسط ", r.last)), React.createElement("span", {
+    className: "text-xs font-black money tabular text-emerald-600"
+  }, fmt(r.amount)))));
+});
 const DashboardView = memo(({
   data,
   financeSnapshot,
@@ -12480,7 +12525,9 @@ const DashboardView = memo(({
     }
   }, "هاني")), React.createElement("p", {
     className: "text-sm font-black text-orange-600 money tabular"
-  }, formatAdaptive(hanyPayable)))), React.createElement(ProjectionCard, {
+  }, formatAdaptive(hanyPayable)))), React.createElement(ReceivablesCard, {
+    data: data
+  }), React.createElement(ProjectionCard, {
     data: data
   }), monthPendingCount > 0 && React.createElement("div", {
     className: "card py-3",
