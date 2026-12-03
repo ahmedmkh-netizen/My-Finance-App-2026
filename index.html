@@ -9592,6 +9592,48 @@ const HanyView = memo(function HanyView(props) {
     })));
     return list;
   }, []);
+  const pendingMonthPurchases = useMemo(() => (data.transactions || []).filter(t => t && t.status === "pending" && isHanyPurchaseTx(t) && t.month === selectedMonth && (t.year || 2026) === selectedYear), [data.transactions, selectedMonth, selectedYear]);
+  const pendingMonthTotal = pendingMonthPurchases.reduce((s, t) => s + safeNumber(t.amount), 0);
+  const approveHanyMonth = useCallback(() => {
+    if (isMonthClosed(data, selectedYear, selectedMonth)) {
+      addNotification({
+        type: "error",
+        title: "شهر مغلق",
+        message: `${selectedMonth} ${selectedYear}`
+      });
+      return;
+    }
+    if (pendingMonthPurchases.length === 0) return;
+    dispatch({
+      type: "SHOW_CONFIRM",
+      danger: false,
+      title: "اعتماد صفوف هاني",
+      message: `اعتماد ${pendingMonthPurchases.length} صف بإجمالي ${fmt(pendingMonthTotal)} ج.م لشهر ${selectedMonth} ${selectedYear}. الاعتماد لا يحرك أي رصيد بنكي.`,
+      onConfirm: () => {
+        saveHistory();
+        const ids = new Set(pendingMonthPurchases.map(t => t.id));
+        dispatch({
+          type: "UPDATE_TRANSACTIONS",
+          payload: (data.transactions || []).map(t => ids.has(t.id) ? {
+            ...t,
+            status: "paid",
+            updatedAt: new Date().toISOString()
+          } : t)
+        });
+        addNotification({
+          type: "success",
+          title: "تم اعتماد صفوف هاني",
+          message: `${ids.size} صف`
+        });
+        dispatch({
+          type: "HIDE_CONFIRM"
+        });
+      },
+      onCancel: () => dispatch({
+        type: "HIDE_CONFIRM"
+      })
+    });
+  }, [data, selectedMonth, selectedYear, pendingMonthPurchases, pendingMonthTotal, saveHistory, dispatch, addNotification]);
   const handlePrintHany = useCallback((withMonthFilter = false) => {
     try {
       const opts = {
@@ -10041,7 +10083,14 @@ const HanyView = memo(function HanyView(props) {
     style: {
       color: "#EA580C"
     }
-  }, fmt(monthSummary.closing))))), React.createElement("div", {
+  }, fmt(monthSummary.closing))), pendingMonthPurchases.length > 0 && React.createElement("button", {
+    type: "button",
+    onClick: approveHanyMonth,
+    className: "btn btn-primary w-full text-xs py-2.5",
+    "data-testid": "approve-hany-month"
+  }, React.createElement(CheckCircle2, {
+    size: 14
+  }), " ", `اعتماد صفوف الشهر (${pendingMonthPurchases.length} • ${fmt(pendingMonthTotal)})`))), React.createElement("div", {
     className: "card"
   }, React.createElement("div", {
     className: "flex items-center justify-between mb-3"
