@@ -4146,30 +4146,34 @@ const computeReceivables = (data, afterDate) => {
     if (!r || r.active === false || r.type !== "income" || !/قسط/.test(r.title || "") || !r.endMonth) return;
     const [ey, em] = String(r.endMonth).split("-").map(Number);
     if (!ey || !em) return;
-    let y = target.getFullYear(),
-      m = target.getMonth() + 1,
+    const nowD = endOfToday();
+    let y = nowD.getFullYear(),
+      m = nowD.getMonth() + 1,
       count = 0,
-      last = null;
+      last = null,
+      due = 0;
     while (y < ey || y === ey && m <= em) {
       const lastDay = new Date(y, m, 0).getDate();
       const when = new Date(y, m - 1, Math.min(safeNumber(r.day, 1) || 1, lastDay), 12);
       if (when > upper) {
         count += 1;
         last = `${y}-${String(m).padStart(2, "0")}`;
-      }
+      } else if (when > nowD) due += 1;
       m += 1;
       if (m > 12) {
         m = 1;
         y += 1;
       }
     }
-    if (count > 0) rec[r.id] = {
+    if (count > 0 || due > 0) rec[r.id] = {
       id: r.id,
       name: (r.title || "").replace(/\s*\(.*\)\s*$/, ""),
       count,
       monthly: safeNumber(r.amount),
       amount: count * safeNumber(r.amount),
-      last
+      last,
+      dueCount: due,
+      dueAmount: due * safeNumber(r.amount)
     };
   });
   return Object.values(rec);
@@ -4217,6 +4221,24 @@ const computeProjection = (data, targetISO) => {
   const totalLiabilities = cardDebt + loanDebt + hanyPayable;
   const receivables = computeReceivables(data, upper);
   const receivablesTotal = receivables.reduce((s, r) => s + r.amount, 0);
+  const receivablesDue = receivables.reduce((s, r) => s + safeNumber(r.dueAmount), 0);
+  const todayD = endOfToday();
+  const days = Math.max(0, Math.round((upper.getTime() - todayD.getTime()) / 86400000));
+  const winStart = getLocalISODate(new Date(todayD.getFullYear(), todayD.getMonth(), todayD.getDate() - 29));
+  const winEnd = getLocalISODate(todayD);
+  let baseHany = 0,
+    baseDaily = 0;
+  (data?.transactions || []).forEach(t => {
+    if (!t || t.status === "void" || t.source === "void" || !t.date || t.date < winStart || t.date > winEnd) return;
+    if (isHanyPurchaseTx(t)) {
+      baseHany += safeNumber(t.amount);
+      return;
+    }
+    if (t.type === "expense" && /المعيشة اليومية/.test(t.category || "")) baseDaily += safeNumber(t.amount);
+  });
+  const estHany = roundMoney(baseHany / 30 * days);
+  const estDaily = roundMoney(baseDaily / 30 * days);
+  const net = liquidity - totalLiabilities;
   return {
     target: targetISO,
     balances,
@@ -4226,10 +4248,16 @@ const computeProjection = (data, targetISO) => {
     loanDebt,
     hanyPayable,
     totalLiabilities,
-    net: liquidity - totalLiabilities,
+    net,
     receivables,
     receivablesTotal,
-    netAfterReceivables: liquidity - totalLiabilities + receivablesTotal
+    receivablesDue,
+    netAfterReceivables: net + receivablesTotal,
+    days,
+    estHany,
+    estDaily,
+    estTotal: estHany + estDaily,
+    netAfterEstimate: net - estHany - estDaily
   };
 };
 const FLOW = {
@@ -12330,10 +12358,11 @@ const ProjectionCard = memo(({
   data
 }) => {
   const [open, setOpen] = useState(false);
-  const [mode, setMode] = useState("eom");
+  const [mode, setMode] = useState("today");
   const [custom, setCustom] = useState("");
   const targetISO = useMemo(() => {
     const n = new Date();
+    if (mode === "today") return getLocalISODate(n);
     if (mode === "custom") return custom || "";
     if (mode === "next") return getLocalISODate(new Date(n.getFullYear(), n.getMonth() + 1, 1));
     return getLocalISODate(new Date(n.getFullYear(), n.getMonth() + 1, 0));
@@ -12374,7 +12403,7 @@ const ProjectionCard = memo(({
     className: "mt-3"
   }, React.createElement("div", {
     className: "flex gap-1.5 mb-2"
-  }, [["eom", "آخر الشهر"], ["next", "أول الشهر الجاي"], ["custom", "تاريخ"]].map(([k, l]) => React.createElement("button", {
+  }, [["today", "النهاردة"], ["eom", "آخر الشهر"], ["next", "أول الشهر الجاي"], ["custom", "تاريخ"]].map(([k, l]) => React.createElement("button", {
     key: k,
     onClick: () => setMode(k),
     className: `px-2.5 py-1 rounded-lg text-[10px] font-black ${mode === k ? "bg-indigo-600 text-white" : ""}`,
@@ -12387,12 +12416,27 @@ const ProjectionCard = memo(({
     min: getLocalISODate(),
     onChange: e => setCustom(e.target.value),
     className: "input mb-2 w-full"
-  }), proj ? React.createElement("div", null, React.createElement("p", {
+  }), proj ? React.createElement("div", null, React.createElement("div", {
+    className: "p-2.5 rounded-xl mb-2 text-center",
+    style: {
+      background: mode === "today" ? "rgba(16,185,129,0.12)" : "rgba(79,70,229,0.12)"
+    }
+  }, React.createElement("p", {
+    className: "text-[10px] font-bold",
+    style: {
+      color: "var(--text-muted)"
+    }
+  }, mode === "today" ? "الوضع النهاردة (فعلي + المعلق لحد النهاردة)" : "توقع للتاريخ ده، مش الرصيد الحالي"), React.createElement("p", {
+    className: "text-base font-black money tabular",
+    style: {
+      color: mode === "today" ? "#059669" : "#4F46E5"
+    }
+  }, "📅 ", proj.target)), React.createElement("p", {
     className: "text-[10px] mb-1",
     style: {
       color: "var(--text-muted)"
     }
-  }, "بتاريخ ", proj.target, " (المعلق بيتحسب إنه اتنفذ)"), ACCOUNT_KEYS.filter(k => Math.abs(proj.balances[k] || 0) > 0.005).map(k => React.createElement(Row, {
+  }, "المعلق لحد التاريخ ده بيتحسب إنه اتنفذ"), ACCOUNT_KEYS.filter(k => Math.abs(proj.balances[k] || 0) > 0.005).map(k => React.createElement(Row, {
     key: k,
     label: data?.accountsData?.[k]?.label || k,
     value: proj.balances[k]
@@ -12418,21 +12462,34 @@ const ProjectionCard = memo(({
     value: proj.net,
     strong: true,
     neg: proj.net < 0
-  }), proj.receivables.map(r => React.createElement(Row, {
-    key: r.name,
-    label: `⬅️ مستحق لك: ${r.name} (${r.count} قسط)`,
-    value: r.amount
-  })), proj.receivables.length > 0 && React.createElement(Row, {
-    label: "الصافي بعد المستحقات",
-    value: proj.netAfterReceivables,
+  }), proj.days > 0 && React.createElement("div", {
+    className: "mt-2"
+  }, React.createElement(Row, {
+    label: `🛒 تقدير مصروف هاني (${proj.days} يوم)`,
+    value: proj.estHany,
+    neg: true
+  }), React.createElement(Row, {
+    label: `🍽️ تقدير مصروف يومي (${proj.days} يوم)`,
+    value: proj.estDaily,
+    neg: true
+  }), React.createElement(Row, {
+    label: "الصافي بعد التقدير",
+    value: proj.netAfterEstimate,
     strong: true,
-    neg: proj.netAfterReceivables < 0
+    neg: proj.netAfterEstimate < 0
+  })), proj.receivables.some(r => r.dueCount > 0) && proj.receivables.filter(r => r.dueCount > 0).map(r => React.createElement(Row, {
+    key: "d" + r.name,
+    label: `⬅️ مستحق لك لحد التاريخ: ${r.name} (${r.dueCount} قسط، داخل السيولة)`,
+    value: r.dueAmount
+  })), proj.receivablesTotal > 0 && React.createElement(Row, {
+    label: "⏳ أقساط لسه جاية بعد التاريخ (مش محسوبة)",
+    value: proj.receivablesTotal
   }), React.createElement("p", {
     className: "text-[9px] mt-2 leading-relaxed",
     style: {
       color: "var(--text-muted)"
     }
-  }, "تقدير: مصروفات يومية غير مخططة مش محسوبة، وديون البطاقات هي الإجمالي المستحق مش القسط الشهري.")) : React.createElement("p", {
+  }, "تقدير: المصروفات غير المخططة بتتحسب من متوسط آخر 30 يوم، وديون البطاقات هي الإجمالي المستحق مش القسط الشهري.")) : React.createElement("p", {
     className: "text-[11px]",
     style: {
       color: "var(--text-muted)"
