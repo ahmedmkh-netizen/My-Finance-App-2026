@@ -1238,9 +1238,9 @@ const HANY_TAB_METHOD = "hany_tab";
 const HANY_TAB_CATEGORY = "مشتريات محل هاني";
 const HANY_SETTLE_CATEGORY = "سداد دفتر هاني";
 const HANY_REFUND_EFFECT = "refund";
-const OMDA_PERSON = "العمدة";
-const OMDA_LOAN_CATEGORY = "سلفة شخصية العمدة";
-const OMDA_SETTLE_CATEGORY = "سداد العمدة";
+const ADVANCE_CATEGORY = "سلف شخصية للغير";
+const ADVANCE_SETTLE_CATEGORY = "سداد سلفة";
+const ADVANCE_UNNAMED = "غير محدد";
 const CATALOG = [{
   id: "inc_salary",
   label: "راتب شهري",
@@ -1322,13 +1322,13 @@ const CATALOG = [{
   color: "#0D9488",
   aliases: ["استرداد شركة", "رد مصاريف الشركة"]
 }, {
-  id: "inc_omda_settle",
-  label: "سداد العمدة",
+  id: "inc_advance_settle",
+  label: "سداد سلفة",
   type: "income",
   kind: "financial",
   group: "العهد والتحويلات",
   color: "#059669",
-  aliases: ["سداد سلفة العمدة"]
+  aliases: ["سداد سلفة شخصية", "سداد العمدة"]
 }, {
   id: "inc_wallet_topup",
   label: "شحن محفظة",
@@ -1637,13 +1637,13 @@ const CATALOG = [{
   group: "للغير",
   color: "#7C3AED"
 }, {
-  id: "exp_omda_loan",
-  label: "سلفة شخصية العمدة",
+  id: "exp_person_advance",
+  label: "سلف شخصية للغير",
   type: "expense",
   kind: "operational",
   group: "للغير",
   color: "#0EA5E9",
-  aliases: ["مستحقات العمدة", "مشتريات العمدة", "سلفة العمدة"]
+  aliases: ["سلفة شخصية", "سلف شخصية", "مستحقات العمدة", "مشتريات العمدة", "سلفة شخصية العمدة"]
 }, {
   id: "exp_custody_inv",
   label: "فواتير عهدة",
@@ -1703,18 +1703,13 @@ const normalizeCategory = cat => CATEGORY_ALIAS_MAP[cat] || cat;
 const isHanyShopCategory = cat => normalizeCategory(cat) === HANY_TAB_CATEGORY;
 const isHanySettleCategory = cat => normalizeCategory(cat) === HANY_SETTLE_CATEGORY;
 const isHanyRefund = t => t && t.hanyEffect === HANY_REFUND_EFFECT && isHanyShopCategory(t.category);
-const isOmdaLoanCategory = cat => normalizeCategory(cat) === OMDA_LOAN_CATEGORY;
-const isOmdaSettleCategory = cat => normalizeCategory(cat) === OMDA_SETTLE_CATEGORY;
-const isOmdaSettleTx = t => !!t && (isOmdaSettleCategory(t.category) || t.person === OMDA_PERSON && t.type === "income");
-const isOmdaTx = t => !!t && (isOmdaLoanCategory(t.category) || isOmdaSettleCategory(t.category) || t.person === OMDA_PERSON);
-const stampOmdaPerson = t => {
-  if (!t) return t;
-  if (!isOmdaLoanCategory(t.category) && !isOmdaSettleCategory(t.category)) return t;
-  if (t.person === OMDA_PERSON) return t;
-  return {
-    ...t,
-    person: OMDA_PERSON
-  };
+const isAdvanceCategory = cat => normalizeCategory(cat) === ADVANCE_CATEGORY;
+const isAdvanceSettleCategory = cat => normalizeCategory(cat) === ADVANCE_SETTLE_CATEGORY;
+const isAdvanceSettleTx = t => !!t && (isAdvanceSettleCategory(t.category) || t.type === "income" && t.subType === "advance-settle");
+const isAdvanceTx = t => !!t && (isAdvanceCategory(t.category) || isAdvanceSettleCategory(t.category));
+const advanceName = t => {
+  const n = String(t?.beneficiaryName || "").trim();
+  return n || ADVANCE_UNNAMED;
 };
 const isBankFee = tx => BANK_FEE_CATEGORIES.has(normalizeCategory(tx?.category));
 const isFinancial = cat => FINANCIAL_CATEGORIES.has(normalizeCategory(cat));
@@ -4199,48 +4194,60 @@ const computeReceivables = (data, afterDate) => {
   });
   return Object.values(rec);
 };
-const computeOmdaStatement = (data, person = OMDA_PERSON) => {
-  const all = (data?.transactions || []).filter(t => {
-    if (!t || t.status === "void" || t.source === "void" || isCarryoverMarker(t)) return false;
-    return isOmdaTx(t);
+const computeAdvances = data => {
+  const groups = new Map();
+  (data?.transactions || []).forEach(t => {
+    if (!t || t.status === "void" || t.source === "void" || isCarryoverMarker(t)) return;
+    if (!isAdvanceTx(t)) return;
+    const name = advanceName(t);
+    if (!groups.has(name)) groups.set(name, {
+      name,
+      list: []
+    });
+    groups.get(name).list.push(t);
   });
-  const chrono = all.slice().sort((a, b) => String(a.date || "").localeCompare(String(b.date || "")));
-  let running = 0;
-  const rows = chrono.map(t => {
-    const amount = safeNumber(t.amount);
-    const isSettle = isOmdaSettleTx(t);
-    running += isSettle ? -amount : amount;
+  return Array.from(groups.values()).map(g => {
+    const chrono = g.list.slice().sort((a, b) => String(a.date || "").localeCompare(String(b.date || "")));
+    let running = 0;
+    const rows = chrono.map(t => {
+      const amount = safeNumber(t.amount);
+      const isSettle = isAdvanceSettleTx(t);
+      running += isSettle ? -amount : amount;
+      return {
+        tx: t,
+        amount,
+        isSettle,
+        balance: roundMoney(running)
+      };
+    });
+    const purchases = rows.filter(r => !r.isSettle);
+    const settlements = rows.filter(r => r.isSettle);
+    const totalPurchases = roundMoney(purchases.reduce((s2, r) => s2 + r.amount, 0));
+    const totalSettlements = roundMoney(settlements.reduce((s2, r) => s2 + r.amount, 0));
+    const pendingTotal = roundMoney(purchases.filter(r => r.tx.status !== "paid").reduce((s2, r) => s2 + r.amount, 0));
     return {
-      tx: t,
-      amount,
-      isSettle,
-      balance: roundMoney(running)
+      name: g.name,
+      rows,
+      purchases,
+      settlements,
+      totalPurchases,
+      totalSettlements,
+      pendingTotal,
+      balance: roundMoney(totalPurchases - totalSettlements),
+      count: purchases.length,
+      lastDate: rows.length ? rows[rows.length - 1].tx.date : ""
     };
-  });
-  const purchases = rows.filter(r => !r.isSettle);
-  const settlements = rows.filter(r => r.isSettle);
-  const totalPurchases = roundMoney(purchases.reduce((s, r) => s + r.amount, 0));
-  const totalSettlements = roundMoney(settlements.reduce((s, r) => s + r.amount, 0));
-  const pendingTotal = roundMoney(purchases.filter(r => r.tx.status !== "paid").reduce((s, r) => s + r.amount, 0));
-  return {
-    person,
-    rows,
-    purchases,
-    settlements,
-    totalPurchases,
-    totalSettlements,
-    pendingTotal,
-    balance: roundMoney(totalPurchases - totalSettlements),
-    count: purchases.length,
-    lastDate: rows.length ? rows[rows.length - 1].tx.date : ""
-  };
+  }).sort((a, b) => b.balance - a.balance || String(a.name).localeCompare(String(b.name)));
 };
-const omdaMerchantLabel = t => {
-  const raw = String(t?.description || "");
-  const clean = raw.replace(/\s*العمدة\s*/g, " ").replace(/^مشتريات:\s*/, "").trim();
-  if (clean) return clean;
-  return isOmdaSettleTx(t) ? "سداد" : "بدون وصف";
+const advanceMerchant = t => {
+  const raw = String(t?.description || "").trim();
+  let m = raw.replace(/^مشتريات\s*:\s*/, "").replace(/^سداد[^-—:]*[-—:]?\s*/, "").trim();
+  const bn = String(t?.beneficiaryName || "").trim();
+  if (bn && m.endsWith(bn)) m = m.slice(0, -bn.length).trim();
+  return m || raw || "—";
 };
+const advanceRowAr = t => String(t?.simpleAr || "").trim() || advanceMerchant(t);
+const advanceRowEn = t => String(t?.simpleEn || "").trim();
 const computeProjection = (data, targetISO) => {
   const target = parseISODate(targetISO);
   if (!target) return null;
@@ -6289,7 +6296,7 @@ const generateHanyLedgerReport = (data, options = {}) => {
   const watermark = includeWatermark ? '<div class="report-watermark">دفتر هاني</div>' : "";
   return wrapReportHtml(`<div style="position:relative">${watermark}${content}</div>`, reportTitle);
 };
-const OMDA_EN_METHOD = {
+const ADVANCE_EN_METHOD = {
   cib_card: "CIB Titanium ••••1016",
   cib_swype: "CIB SWYPE ••••6015",
   aaib_card: "AAIB Signature ••••3391",
@@ -6301,24 +6308,37 @@ const OMDA_EN_METHOD = {
   etisalat: "Etisalat wallet",
   hany_tab: "Hani ledger"
 };
-const omdaEnMethod = m => OMDA_EN_METHOD[m] || (m ? String(m) : "—");
-const omdaEnStatus = t => t?.status === "paid" ? "Approved" : "Pending";
-const generateOmdaStatement = data => {
-  const st = computeOmdaStatement(data);
-  const title = `كشف سلفة شخصية — ${OMDA_PERSON} · Personal Loan Statement`;
+const advanceEnMethod = m => ADVANCE_EN_METHOD[m] || (m ? String(m) : "—");
+const advanceEnStatus = t => t?.status === "paid" ? "Approved" : "Pending";
+const generateAdvancesStatement = (data, beneficiary) => {
+  const groups = computeAdvances(data);
+  const st = groups.find(g => g.name === beneficiary) || groups[0] || {
+    name: beneficiary || ADVANCE_UNNAMED,
+    rows: [],
+    totalPurchases: 0,
+    totalSettlements: 0,
+    pendingTotal: 0,
+    balance: 0,
+    lastDate: ""
+  };
+  const who = st.name;
+  const title = `كشف سلفة شخصية — ${who} · Personal Advance`;
   const rowHtml = st.rows.map(r => {
     const t = r.tx;
-    const merchant = omdaMerchantLabel(t);
+    const merchant = advanceMerchant(t);
+    const simpleAr = String(t.simpleAr || "").trim();
+    const simpleEn = String(t.simpleEn || "").trim();
+    const arDesc = r.isSettle ? `سداد سلفة — ${who}` : simpleAr || `مشتريات: ${merchant}`;
+    const enDesc = r.isSettle ? `Advance repayment — ${who}` : simpleEn || `Purchase: ${merchant}`;
     return `
           <tr>
             <td class="col-date">${escapeHtml(t.date || "")}<div class="desc-sub">${escapeHtml(formatArabicDate(t.date))}</div></td>
             <td class="col-desc">
-              <div class="desc-main">${escapeHtml(merchant)}</div>
-              <div class="desc-sub">${escapeHtml(t.description || "")}</div>
-              <div class="desc-sub mono" dir="ltr" style="text-align:right">${r.isSettle ? "Settlement received" : "Purchase"} · ${escapeHtml(omdaEnMethod(t.method))} · ${escapeHtml(omdaEnStatus(t))}</div>
+              <div class="desc-main">${escapeHtml(arDesc)}</div>
+              <div class="desc-sub mono" dir="ltr" style="text-align:right">${escapeHtml(enDesc)}</div>
             </td>
-            <td class="col-balance">${escapeHtml(getMethodLabel(t.method))}</td>
-            <td style="text-align:center;font-weight:800;color:${t.status === "paid" ? "#059669" : "#D97706"}">${t.status === "paid" ? "معتمدة" : "معلقة"}<div class="desc-sub mono" dir="ltr">${escapeHtml(omdaEnStatus(t))}</div></td>
+            <td class="col-balance">${escapeHtml(getMethodLabel(t.method))}<div class="desc-sub mono" dir="ltr" style="text-align:right">${escapeHtml(advanceEnMethod(t.method))}</div></td>
+            <td style="text-align:center;font-weight:800;color:${t.status === "paid" ? "#059669" : "#D97706"}">${t.status === "paid" ? "معتمدة" : "معلقة"}<div class="desc-sub mono" dir="ltr">${escapeHtml(advanceEnStatus(t))}</div></td>
             <td class="col-amount debit" dir="ltr">${r.isSettle ? "—" : fmt(r.amount)}</td>
             <td class="col-amount credit" dir="ltr">${r.isSettle ? fmt(r.amount) : "—"}</td>
             <td class="col-balance" dir="ltr" style="font-weight:900;color:#0A1628">${fmt(r.balance)}</td>
@@ -6326,7 +6346,7 @@ const generateOmdaStatement = data => {
   }).join("");
   const content = `
           ${buildReportHeader(title, {
-    badge: "سلفة شخصية · Personal loan"
+    badge: `سلفة شخصية · Advance`
   })}
           <div class="report-hero-strip">
             <div class="hero-cell opening"><div class="hero-label">📊 الرصيد المستحق · Balance due</div><div class="hero-value">${fmt(st.balance)} ج.م</div></div>
@@ -6334,18 +6354,18 @@ const generateOmdaStatement = data => {
             <div class="hero-cell settlements"><div class="hero-label">💵 إجمالي السدادات · Settlements</div><div class="hero-value">${fmt(st.totalSettlements)} ج.م</div></div>
           </div>
           <div class="report-kpi-grid">
-            <div class="report-kpi accent"><div class="kpi-label">عدد المعاملات · Transactions</div><div class="kpi-value">${st.rows.length}</div></div>
+            <div class="report-kpi accent"><div class="kpi-label">عدد الحركات · Entries</div><div class="kpi-value">${st.rows.length}</div></div>
             <div class="report-kpi warning"><div class="kpi-label">معلّق · Pending</div><div class="kpi-value">${fmt(st.pendingTotal)}</div></div>
-            <div class="report-kpi info"><div class="kpi-label">آخر معاملة · Last entry</div><div class="kpi-value" style="font-size:11px">${escapeHtml(st.lastDate || "—")}</div></div>
-            <div class="report-kpi success"><div class="kpi-label">الطرف · Counterparty</div><div class="kpi-value" style="font-size:11px">${escapeHtml(OMDA_PERSON)} · Al-Omda</div></div>
+            <div class="report-kpi info"><div class="kpi-label">آخر حركة · Last entry</div><div class="kpi-value" style="font-size:11px">${escapeHtml(st.lastDate || "—")}</div></div>
+            <div class="report-kpi success"><div class="kpi-label">المستفيد · Beneficiary</div><div class="kpi-value" style="font-size:11px">${escapeHtml(who)}</div></div>
           </div>
-          <div class="report-section-title"><span>📄 سجل المعاملات التفصيلي · Detailed transactions</span><span class="section-sub">${st.rows.length} بند · entries</span></div>
+          <div class="report-section-title"><span>📄 سجل الحركات التفصيلي · Detailed entries</span><span class="section-sub">${st.rows.length} بند · entries</span></div>
           <table class="report-table">
             <thead><tr>
               <th style="width:70px">التاريخ<div class="desc-sub" style="color:#CBD5E1">Date</div></th>
               <th>البيان<div class="desc-sub" style="color:#CBD5E1">Description</div></th>
-              <th style="width:110px">الكارت / الحساب<div class="desc-sub" style="color:#CBD5E1">Card / Account</div></th>
-              <th style="width:70px;text-align:center">الحالة<div class="desc-sub" style="color:#CBD5E1">Status</div></th>
+              <th style="width:120px">الكارت / الحساب<div class="desc-sub" style="color:#CBD5E1">Card / Account</div></th>
+              <th style="width:72px;text-align:center">الحالة<div class="desc-sub" style="color:#CBD5E1">Status</div></th>
               <th style="width:80px">مدين<div class="desc-sub" style="color:#CBD5E1">Debit</div></th>
               <th style="width:80px">دائن<div class="desc-sub" style="color:#CBD5E1">Credit</div></th>
               <th style="width:85px">الرصيد<div class="desc-sub" style="color:#CBD5E1">Balance</div></th>
@@ -6358,9 +6378,9 @@ const generateOmdaStatement = data => {
             <div class="report-totals-row"><span class="total-label">⏳ منها معلّق · Of which pending</span><span class="total-value" style="color:#D97706"><span dir="ltr">${fmt(st.pendingTotal)}</span> ج.م</span></div>
             <div class="report-totals-row final"><span class="total-label">📊 الرصيد المستحق · Balance due</span><span class="total-value"><span dir="ltr">${fmt(st.balance)}</span> ج.م</span></div>
           </div>
-          ${buildReportFooter(`كشف سلفة شخصية — ${OMDA_PERSON} · Personal loan statement — Al-Omda`)}
+          ${buildReportFooter(`كشف سلفة شخصية — ${who} · Personal advance statement — ${who}`)}
         `;
-  return wrapReportHtml(`<div style="position:relative"><div class="report-watermark">العمدة</div>${content}</div>`, title);
+  return wrapReportHtml(`<div style="position:relative"><div class="report-watermark">${escapeHtml(who)}</div>${content}</div>`, title);
 };
 const generateTransactionsReport = (data, options = {}) => {
   const {
@@ -12747,29 +12767,45 @@ const ReceivablesCard = memo(({
   addNotification
 }) => {
   const [tab, setTab] = useState("inst");
+  const [advSel, setAdvSel] = useState("");
   const [settleOpen, setSettleOpen] = useState(false);
   const [settleAmount, setSettleAmount] = useState("");
+  const [settleName, setSettleName] = useState("");
   const [settleMethod, setSettleMethod] = useState("cib_savings");
   const [settleDate, setSettleDate] = useState(getLocalISODate());
+  const [editTx, setEditTx] = useState(null);
+  const [editAr, setEditAr] = useState("");
+  const [editEn, setEditEn] = useState("");
   const list = useMemo(() => computeReceivables(data, endOfToday()), [data]);
-  const omda = useMemo(() => computeOmdaStatement(data), [data]);
+  const groups = useMemo(() => computeAdvances(data), [data]);
   const instTotal = list.reduce((s, r) => s + r.amount, 0);
-  const hasOmda = omda.rows.length > 0;
-  if (!list.length && !hasOmda) return null;
-  const grandTotal = instTotal + omda.balance;
-  const activeTab = list.length === 0 ? "omda" : hasOmda ? tab : "inst";
+  const advTotal = groups.reduce((s, g) => s + g.balance, 0);
+  if (!list.length && !groups.length) return null;
+  const selected = groups.find(g => g.name === advSel) || groups[0] || null;
+  const activeTab = list.length === 0 ? "adv" : groups.length ? tab : "inst";
+  const grandTotal = instTotal + advTotal;
   const openSettle = () => {
-    setSettleAmount(omda.balance > 0 ? String(omda.balance) : "");
+    const bal = selected ? selected.balance : 0;
+    setSettleAmount(bal > 0 ? String(bal) : "");
+    setSettleName(selected && selected.name !== ADVANCE_UNNAMED ? selected.name : "");
     setSettleMethod("cib_savings");
     setSettleDate(getLocalISODate());
     setSettleOpen(true);
   };
   const doSettle = () => {
     const amt = roundMoney(parseNumberInput(settleAmount) || 0);
+    const nm = String(settleName || "").trim();
     if (!amt || amt <= 0) {
       addNotification({
         type: "error",
         title: "أدخل مبلغ صالح"
+      });
+      return;
+    }
+    if (nm.length < 2) {
+      addNotification({
+        type: "error",
+        title: "اكتب اسم المستفيد"
       });
       return;
     }
@@ -12786,19 +12822,19 @@ const ReceivablesCard = memo(({
     const newTx = {
       id: getSafeId(),
       type: "income",
-      subType: "deposit",
+      subType: "advance-settle",
       kind: KIND.FINANCIAL,
-      category: OMDA_SETTLE_CATEGORY,
-      person: OMDA_PERSON,
+      category: ADVANCE_SETTLE_CATEGORY,
+      beneficiaryName: nm,
       amount: amt,
-      description: `سداد من ${OMDA_PERSON} — سلفة شخصية`,
+      description: `سداد سلفة — ${nm}`,
       method: settleMethod,
       date: getLocalISODate(d),
       month: m,
       year: y,
       monthIndex: d.getMonth(),
       status: "paid",
-      source: "omda-settle",
+      source: "advance-settle",
       affectsCash: true,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString()
@@ -12810,14 +12846,40 @@ const ReceivablesCard = memo(({
     addNotification({
       type: "success",
       title: "تم تسجيل السداد",
-      message: `${fmt(amt)} ج.م — ${getMethodLabel(settleMethod)}`,
+      message: `${fmt(amt)} ج.م — ${nm}`,
       duration: 5000
     });
     setSettleOpen(false);
     setSettleAmount("");
   };
+  const openEdit = tx => {
+    setEditTx(tx);
+    setEditAr(String(tx.simpleAr || ""));
+    setEditEn(String(tx.simpleEn || ""));
+  };
+  const saveEdit = () => {
+    if (!editTx) return;
+    const ar = String(editAr || "").trim();
+    const en = String(editEn || "").trim();
+    dispatch({
+      type: "UPDATE_TRANSACTIONS",
+      payload: (data.transactions || []).map(x => x.id === editTx.id ? {
+        ...x,
+        simpleAr: ar || undefined,
+        simpleEn: en || undefined,
+        updatedAt: new Date().toISOString()
+      } : x)
+    });
+    setEditTx(null);
+    addNotification({
+      type: "success",
+      title: "تم حفظ الوصف",
+      duration: 3000
+    });
+  };
   const printStatement = () => {
-    openPrintWindow(generateOmdaStatement(data), `كشف سلفة شخصية — ${OMDA_PERSON}`, {
+    if (!selected) return;
+    openPrintWindow(generateAdvancesStatement(data, selected.name), `كشف سلفة — ${selected.name}`, {
       autoPrint: true
     });
   };
@@ -12829,7 +12891,7 @@ const ReceivablesCard = memo(({
     className: "text-xs font-black"
   }, "⬅️ مستحقات لدى الغير"), React.createElement("span", {
     className: "text-xs font-black money tabular text-emerald-600"
-  }, fmt(grandTotal), " ج.م")), list.length > 0 && hasOmda && React.createElement("div", {
+  }, fmt(grandTotal), " ج.م")), list.length > 0 && groups.length > 0 && React.createElement("div", {
     className: "flex gap-1.5 mb-2"
   }, React.createElement("button", {
     onClick: () => setTab("inst"),
@@ -12842,16 +12904,16 @@ const ReceivablesCard = memo(({
       color: "var(--text-secondary)"
     }
   }, "أقساط · ", fmt(instTotal)), React.createElement("button", {
-    onClick: () => setTab("omda"),
+    onClick: () => setTab("adv"),
     className: "flex-1 rounded-full text-[10px] font-black py-1.5",
-    style: activeTab === "omda" ? {
+    style: activeTab === "adv" ? {
       background: "var(--accent-soft)",
       color: "var(--accent-dark)"
     } : {
       background: "var(--bg-muted)",
       color: "var(--text-secondary)"
     }
-  }, OMDA_PERSON, " · ", fmt(omda.balance))), activeTab === "inst" && list.map(r => React.createElement("div", {
+  }, "سلف شخصية · ", fmt(advTotal))), activeTab === "inst" && list.map(r => React.createElement("div", {
     key: r.id,
     className: "flex items-center justify-between py-1.5",
     style: {
@@ -12868,7 +12930,20 @@ const ReceivablesCard = memo(({
     }
   }, "باقي ", r.count, " قسط × ", fmt(r.monthly), " • آخر قسط ", r.last)), React.createElement("span", {
     className: "text-xs font-black money tabular text-emerald-600"
-  }, fmt(r.amount)))), activeTab === "omda" && React.createElement(React.Fragment, null, React.createElement("div", {
+  }, fmt(r.amount)))), activeTab === "adv" && selected && React.createElement(React.Fragment, null, groups.length > 1 && React.createElement("div", {
+    className: "flex gap-1.5 mb-2 overflow-x-auto"
+  }, groups.map(g => React.createElement("button", {
+    key: g.name,
+    onClick: () => setAdvSel(g.name),
+    className: "rounded-full px-2.5 py-1 text-[10px] font-black flex-shrink-0",
+    style: g.name === selected.name ? {
+      background: "var(--accent-soft)",
+      color: "var(--accent-dark)"
+    } : {
+      background: "var(--bg-muted)",
+      color: "var(--text-secondary)"
+    }
+  }, g.name, " · ", fmt(g.balance)))), React.createElement("div", {
     className: "flex items-center gap-2 mb-1.5 rounded-xl px-2.5 py-2",
     style: {
       background: "var(--bg-card-alt)",
@@ -12880,37 +12955,44 @@ const ReceivablesCard = memo(({
       background: "var(--accent-soft)",
       color: "var(--accent-dark)"
     }
-  }, "ع"), React.createElement("div", {
+  }, selected.name.slice(0, 1)), React.createElement("div", {
     className: "flex-1 min-w-0"
   }, React.createElement("p", {
-    className: "text-[11px] font-black"
-  }, OMDA_PERSON), React.createElement("p", {
+    className: "text-[11px] font-black truncate"
+  }, selected.name), React.createElement("p", {
     className: "text-[10px] truncate",
     style: {
       color: "var(--text-muted)"
     }
-  }, "كل معاملة عليها اسمه — أي كارت أو حساب")), omda.pendingTotal > 0 && React.createElement("span", {
+  }, selected.count, " حركة — أي كارت أو حساب")), selected.pendingTotal > 0 && React.createElement("span", {
     className: "text-[9.5px] font-black px-2 py-0.5 rounded-full flex-shrink-0",
     style: {
       background: "var(--warning-soft)",
       color: "var(--warning)"
     }
-  }, "معلّق ", fmt(omda.pendingTotal))), omda.rows.slice().reverse().map(r => React.createElement("div", {
+  }, "معلّق ", fmt(selected.pendingTotal))), selected.rows.slice().reverse().map(r => React.createElement("div", {
     key: r.tx.id,
     className: "flex items-center justify-between py-2",
     style: {
       borderTop: "1px solid var(--border)"
     }
   }, React.createElement("div", {
-    className: "min-w-0"
+    className: "min-w-0 flex-1"
   }, React.createElement("p", {
     className: "text-[11px] font-bold truncate"
-  }, omdaMerchantLabel(r.tx)), React.createElement("p", {
+  }, r.isSettle ? "سداد سلفة" : advanceRowAr(r.tx)), React.createElement("p", {
     className: "text-[10px] truncate",
     style: {
       color: "var(--text-muted)"
     }
-  }, formatArabicDate(r.tx.date), " • ", getMethodLabel(r.tx.method), r.tx.status !== "paid" ? " · معلقة" : "")), React.createElement("div", {
+  }, formatArabicDate(r.tx.date), " • ", getMethodLabel(r.tx.method), r.tx.status !== "paid" ? " · معلقة" : "", !r.isSettle && advanceRowEn(r.tx) ? " · " + advanceRowEn(r.tx) : "")), !r.isSettle && React.createElement("button", {
+    onClick: () => openEdit(r.tx),
+    className: "rounded-full px-2 py-1 text-[10px] font-black flex-shrink-0",
+    style: {
+      background: "var(--bg-muted)",
+      color: "var(--text-muted)"
+    }
+  }, "✏️"), React.createElement("div", {
     className: "flex items-center gap-1.5 flex-shrink-0"
   }, r.isSettle && React.createElement("span", {
     className: "text-[9.5px] font-black px-2 py-0.5 rounded-full",
@@ -12935,9 +13017,9 @@ const ReceivablesCard = memo(({
     style: {
       color: "var(--text-muted)"
     }
-  }, "الإجمالي اللي على ", OMDA_PERSON), React.createElement("p", {
+  }, "الإجمالي اللي على ", selected.name), React.createElement("p", {
     className: "text-sm font-black money tabular text-emerald-600"
-  }, fmt(omda.balance), " ج.م")), React.createElement("div", {
+  }, fmt(selected.balance), " ج.م")), React.createElement("div", {
     className: "flex items-center gap-1.5 flex-shrink-0"
   }, React.createElement("button", {
     onClick: printStatement,
@@ -12953,9 +13035,49 @@ const ReceivablesCard = memo(({
       background: "var(--accent)"
     }
   }, "تسجيل سداد")))), React.createElement(Modal, {
+    isOpen: !!editTx,
+    onClose: () => setEditTx(null),
+    title: "وصف بسيط للحركة",
+    icon: "✏️",
+    size: "md"
+  }, React.createElement("div", {
+    className: "space-y-3"
+  }, React.createElement("p", {
+    className: "text-[11px] leading-relaxed",
+    style: {
+      color: "var(--text-muted)"
+    }
+  }, "اكتب الغرض بكلامك بدل اسم التاجر. بيظهر في التاب وفي الكشف المطبوع."), React.createElement("div", null, React.createElement("label", {
+    className: "text-[11px] font-bold",
+    style: {
+      color: "var(--text-muted)"
+    }
+  }, "الوصف بالعربي"), React.createElement("input", {
+    className: "input-field font-bold text-sm py-2.5",
+    value: editAr,
+    onChange: e => setEditAr(e.target.value),
+    placeholder: "تموين بنزين"
+  })), React.createElement("div", null, React.createElement("label", {
+    className: "text-[11px] font-bold",
+    style: {
+      color: "var(--text-muted)"
+    }
+  }, "Description in English"), React.createElement("input", {
+    className: "input-field font-bold text-sm py-2.5",
+    dir: "ltr",
+    value: editEn,
+    onChange: e => setEditEn(e.target.value),
+    placeholder: "Fuel top-up"
+  })), React.createElement("button", {
+    onClick: saveEdit,
+    className: "w-full py-2.5 rounded-xl text-sm font-black text-white",
+    style: {
+      background: "var(--accent)"
+    }
+  }, "حفظ"))), React.createElement(Modal, {
     isOpen: settleOpen,
     onClose: () => setSettleOpen(false),
-    title: `سداد من ${OMDA_PERSON}`,
+    title: "سداد سلفة",
     icon: "💵",
     size: "md"
   }, React.createElement("div", {
@@ -12965,7 +13087,17 @@ const ReceivablesCard = memo(({
     style: {
       color: "var(--text-muted)"
     }
-  }, "بيتسجل «سداد العمدة» كدخل على الحساب اللي تختاره، واللي عليه بيقل. الكارت ما بيتغيّرش."), React.createElement("div", null, React.createElement("label", {
+  }, "بيتسجل «سداد سلفة» كدخل على الحساب اللي تختاره، ورصيد المستفيد بيقل. الكارت ما بيتغيّرش."), React.createElement("div", null, React.createElement("label", {
+    className: "text-[11px] font-bold",
+    style: {
+      color: "var(--text-muted)"
+    }
+  }, "المستفيد"), React.createElement("input", {
+    className: "input-field font-bold text-sm py-2.5",
+    value: settleName,
+    onChange: e => setSettleName(e.target.value),
+    placeholder: "اسم المستفيد"
+  })), React.createElement("div", null, React.createElement("label", {
     className: "text-[11px] font-bold",
     style: {
       color: "var(--text-muted)"
@@ -21823,8 +21955,8 @@ const SmsParserModal = memo(({
       type: parsed.type,
       subType: parsed.subType,
       kind: KIND.OPERATIONAL,
-      category: /العمدة/.test(String(parsed.rawText || rawText || "")) ? OMDA_LOAN_CATEGORY : normalizeCategory(category),
-      person: /العمدة/.test(String(parsed.rawText || rawText || "")) ? OMDA_PERSON : undefined,
+      category: /العمدة/.test(String(parsed.rawText || rawText || "")) ? ADVANCE_CATEGORY : normalizeCategory(category),
+      beneficiaryName: /العمدة/.test(String(parsed.rawText || rawText || "")) ? "العمدة" : undefined,
       amount: roundMoney(amt),
       description: parsed.description || "SMS import",
       method,
@@ -23352,7 +23484,7 @@ function dataReducer(state, action) {
     case "UPDATE_TRANSACTIONS":
       {
         const oldTxs = state.data.transactions || [];
-        const newTxs = sortTransactions(action.payload || []).map(stampOmdaPerson);
+        const newTxs = sortTransactions(action.payload || []);
         try {
           _balanceCache.clear();
         } catch (e) {}
@@ -25450,7 +25582,7 @@ function App() {
     if (!amountCheck.valid) errors.amount = amountCheck.error;
     if (!formData.category) errors.category = "اختر الفئة";
     if (!formData.date) errors.date = "اختر التاريخ";
-    if (formData.category === "مشتريات للغير" && String(formData.beneficiaryName || "").trim().length < 2) errors.beneficiaryName = "اكتب اسم المستفيد";
+    if ((formData.category === "مشتريات للغير" || isAdvanceCategory(formData.category)) && String(formData.beneficiaryName || "").trim().length < 2) errors.beneficiaryName = "اكتب اسم المستفيد";
     if (Object.keys(errors).length > 0) {
       saveLockRef.current = false;
       dispatch({
@@ -25591,7 +25723,7 @@ function App() {
           kind: finalKind || cleanFormData.kind,
           linkedCardId: syncLinkedCardId,
           cardLast4: syncCardLast4,
-          beneficiaryName: formData.category === "مشتريات للغير" ? String(formData.beneficiaryName || "").trim() : undefined,
+          beneficiaryName: formData.category === "مشتريات للغير" || isAdvanceCategory(formData.category) ? String(formData.beneficiaryName || "").trim() : undefined,
           quantity: formData.quantity ? Number(formData.quantity) : undefined,
           unitPrice: formData.unitPrice ? Number(formData.unitPrice) : undefined,
           time: formData.time || undefined,
@@ -27277,7 +27409,7 @@ function App() {
   }, items.map(c => React.createElement("option", {
     key: c,
     value: c
-  }, c))))))), formData.category === "مشتريات للغير" && React.createElement("div", {
+  }, c))))))), (formData.category === "مشتريات للغير" || isAdvanceCategory(formData.category)) && React.createElement("div", {
     className: "mt-3"
   }, React.createElement("label", {
     className: "block text-[11px] font-bold mb-1.5",
