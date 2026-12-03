@@ -971,6 +971,24 @@ body.dark .pending-chevron{color:#FBBF24}
 @keyframes undoSlideOut{from{opacity:1;transform:translate(-50%,0)}to{opacity:0;transform:translate(-50%,20px)}}
 .undo-toast.closing{animation:undoSlideOut .22s ease-in forwards}
 
+/* ══════ SAVE CONFIRM (v9.1) — تأكيد كبير في نص الشاشة ══════ */
+.save-confirm{position:fixed;inset:0;z-index:9800;display:flex;align-items:center;justify-content:center;padding:24px;
+  background:rgba(15,23,42,.55);-webkit-backdrop-filter:blur(5px);backdrop-filter:blur(5px);animation:scFade .16s ease-out}
+.save-confirm .sc-card{width:100%;max-width:330px;background:var(--bg-card);border-radius:24px;padding:26px 20px 18px;
+  text-align:center;box-shadow:0 24px 60px -12px rgba(0,0,0,.45);animation:scPop .26s cubic-bezier(.34,1.56,.64,1)}
+.save-confirm .sc-check{width:68px;height:68px;margin:0 auto 14px;border-radius:50%;background:#DCFCE7;color:#15803D;
+  display:flex;align-items:center;justify-content:center}
+.save-confirm .sc-check svg{width:36px;height:36px}
+.save-confirm .sc-title{font-size:20px;font-weight:900;color:var(--text-primary);margin-bottom:4px}
+.save-confirm .sc-date{font-size:18px;font-weight:900;color:var(--accent);margin-bottom:14px;font-variant-numeric:tabular-nums;line-height:1.35}
+.save-confirm .sc-line{font-size:14px;font-weight:800;color:var(--text-secondary);margin-bottom:16px}
+.save-confirm .sc-line b{color:var(--text-primary);font-size:16px;font-weight:900}
+.save-confirm .sc-undo{width:100%;padding:13px;border-radius:14px;background:var(--bg-muted);color:var(--text-secondary);
+  font-size:13.5px;font-weight:900;border:none;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:7px}
+.save-confirm .sc-undo:hover{background:var(--bg-app);color:var(--text-primary)}
+@keyframes scFade{from{opacity:0}to{opacity:1}}
+@keyframes scPop{from{opacity:0;transform:scale(.9)}to{opacity:1;transform:scale(1)}}
+
 /* ══════ VOICE MODAL (Web Speech API) ══════ */
 .voice-modal{position:fixed;inset:0;z-index:9500;background:rgba(5,10,20,.94);backdrop-filter:blur(24px);display:flex;flex-direction:column;align-items:center;justify-content:center;padding:32px;color:#fff;text-align:center;padding-top:calc(32px + var(--safe-top));padding-bottom:calc(32px + var(--safe-bottom))}
 .mic-circle{width:118px;height:118px;border-radius:50%;background:linear-gradient(135deg,#6366F1,#4338CA);display:flex;align-items:center;justify-content:center;margin-bottom:26px;animation:recPulse 1.5s infinite;box-shadow:0 20px 44px -10px rgba(99,102,241,.5);cursor:pointer;transition:all .2s}
@@ -1961,7 +1979,7 @@ var DEFAULT_ITEM_PRICES = {
   'ريد بُل':40,'مياه معدنية':5,'مياه غازية':10,'حليب شوكولاتة':25,
   'شوكولاتة':20,'شوكولاتة جالاكسي':20,'شوكولاتة كيت كات':20,'شوكولاتة سنيكرز':20,
   'بونبون':5,'لبان':5,'ايس كريم':10,'بسكويت اوريو':20,'بسكويت لوتس':25,'بسكويت ماري':5,
-  'سجاير':80,'مارلبورو':85,'ميريت':80,'كليوباترا':40,'كليوباترا بوكس':45,'وينستون':75,
+  'سجاير':80,'مارلبورو':85,'ميريت':80,'كليوباترا':40,'كليوباترا بوكس':55,'وينستون':75,
   'شاي':30,'شاي اكياس':40,'نسكافيه':60,'نسكافيه جولد':80,
   'قهوة':70,'قهوة تركي':75,'كابتشينو':30,'هوت شوكليت':40,
   'شيبسي':10,'شيتوس':10,'دوريتوس':15,'ليز':10,'تايجر':10,
@@ -2274,6 +2292,49 @@ function saveCustomDate(v){
   try{
     if(currentUser) localStorage.setItem('hani_custom_date_'+currentUser.id, customDate);
   }catch(e){}
+}
+
+/* ✨ v9.1: تأكيد الحفظ — كبير وفي نص الشاشة */
+var SAVE_CONFIRM_MS = 3500;
+function showSaveConfirm(opts, onUndo){
+  var old = document.getElementById('saveConfirm');
+  if(old) old.remove();
+  if(undoState && undoState.timer) clearTimeout(undoState.timer);
+  var wrap = document.createElement('div');
+  wrap.id = 'saveConfirm';
+  wrap.className = 'save-confirm';
+  wrap.innerHTML =
+    '<div class="sc-card">' +
+      '<div class="sc-check"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg></div>' +
+      '<div class="sc-title">' + (opts.isToday ? 'اتحفظ لليوم' : 'اتحفظ بتاريخ') + '</div>' +
+      '<div class="sc-date">' + esc(opts.dateLabel) + '</div>' +
+      '<div class="sc-line"><b>' + esc(opts.item) + '</b> — ' + fmt(opts.amount) + ' ج.م</div>' +
+      '<button class="sc-undo" id="scUndo">' +
+        '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7v6h6M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6.36 2.64L3 13"/></svg>' +
+        'تراجع' +
+      '</button>' +
+    '</div>';
+  document.body.appendChild(wrap);
+
+  var done = false;
+  function close(){
+    if(done) return;
+    done = true;
+    wrap.remove();
+    if(undoState) undoState = null;
+  }
+  wrap.addEventListener('click', function(e){
+    if(e.target.closest && e.target.closest('#scUndo')) return;
+    close();
+  });
+  var ub = document.getElementById('scUndo');
+  if(ub) ub.addEventListener('click', function(e){
+    e.preventDefault(); e.stopPropagation();
+    if(done) return;
+    close();
+    try{ onUndo(); }catch(err){ console.error('Undo failed:', err); }
+  });
+  undoState = { timer: setTimeout(close, SAVE_CONFIRM_MS), el: wrap };
 }
 
 /* ✨ v9.0: Undo Toast */
@@ -4491,7 +4552,7 @@ function saveTx(){
 
     /* ✨ v9.0: زر Undo لمدة 5 ثواني */
     var savedIsToday=(txDateISO===isoDate());
-    showUndoToast('✅ اتحفظ ' + (savedIsToday?'لليوم ':'بتاريخ ') + effDateLabel(txDateISO) + ': ' + itemName + ' — ' + fmt(amount) + ' ج.م', function(){
+    showSaveConfirm({isToday:savedIsToday,dateLabel:effDateLabel(txDateISO),item:itemName,amount:amount}, function(){
       famSendOp({opId:'undo-'+result.tx.id,type:'undo',txId:result.tx.id}).then(function(){
         toast('↩️ تم التراجع — العملية اتشالت');
       }).catch(function(e){
