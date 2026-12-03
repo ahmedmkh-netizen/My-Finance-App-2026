@@ -13449,6 +13449,66 @@ const CashbackView = memo(({
   const trackers = useMemo(() => {
     return (data?.cashbackTrackers || []).filter(t => t.month === selectedMonth && (t.year || 2026) === selectedYear);
   }, [data?.cashbackTrackers, selectedMonth, selectedYear]);
+  const AAIB_CB_EXCLUDED = /رسوم|اتصالات|شحن|فواتير|كهرباء|غاز|مياه|تأمين|تقسيط|أقساط|حكوم|بنزين|محافظ|فوري|fawry|تسوية|التزامات|سداد/i;
+  const aaibCard = useMemo(() => (cards || []).find(c => c.providerKey === "aaib" && safeNumber(c.cashbackRate) > 0), [cards]);
+  const cbMonthTx = useMemo(() => {
+    if (!aaibCard) return [];
+    return (data?.transactions || []).filter(t => t && t.type === "expense" && t.status !== "void" && String(t.linkedCardId) === String(aaibCard.id) && t.month === selectedMonth && (t.year || 2026) === selectedYear && safeNumber(t.amount) >= 250 && !AAIB_CB_EXCLUDED.test(t.category || "") && !AAIB_CB_EXCLUDED.test(t.description || "") && t.source !== "installment-purchase" && t.source !== "card-payment-plan");
+  }, [data?.transactions, aaibCard, selectedMonth, selectedYear]);
+  const cbOnline = cbMonthTx.filter(t => t.online === true);
+  const cbBase = cbOnline.reduce((s, t) => s + safeNumber(t.amount), 0);
+  const cbSuggested = aaibCard ? roundMoney(Math.min(5000, cbBase * safeNumber(aaibCard.cashbackRate) / 100)) : 0;
+  const cbClaimBy = (() => {
+    if (!cbOnline.length) return "";
+    const first = cbOnline.map(t => t.date).sort()[0];
+    const d = parseISODate(first);
+    if (!d) return "";
+    d.setDate(d.getDate() + 30);
+    return getLocalISODate(d);
+  })();
+  const toggleOnline = t => {
+    if (isMonthClosed(data, t.year || 2026, t.month)) {
+      addNotification({
+        type: "error",
+        title: "الشهر مغلق"
+      });
+      return;
+    }
+    saveHistory();
+    dispatch({
+      type: "UPDATE_TRANSACTIONS",
+      payload: (data.transactions || []).map(x => x.id === t.id ? {
+        ...x,
+        online: !x.online,
+        updatedAt: new Date().toISOString()
+      } : x)
+    });
+  };
+  const addSuggestedTracker = () => {
+    if (!aaibCard || cbSuggested <= 0) return;
+    saveHistory();
+    const tracker = {
+      id: getSafeId(),
+      month: selectedMonth,
+      year: selectedYear,
+      cardId: Number(aaibCard.id),
+      expectedAmount: cbSuggested,
+      receivedAmount: 0,
+      status: "expected",
+      claimBy: cbClaimBy,
+      note: `كاش باك أونلاين AAIB (مقترح) - اتصل قبل ${cbClaimBy}`,
+      createdAt: new Date().toISOString()
+    };
+    dispatch({
+      type: "UPDATE_CASHBACK_TRACKERS",
+      payload: [...(data.cashbackTrackers || []), tracker]
+    });
+    addNotification({
+      type: "success",
+      title: "تمت الإضافة",
+      message: `${fmt(cbSuggested)} ج.م`
+    });
+  };
   const totalExpected = trackers.reduce((s, t) => s + safeNumber(t.expectedAmount), 0);
   const totalReceived = trackers.reduce((s, t) => s + safeNumber(t.receivedAmount), 0);
   const totalPending = totalExpected - totalReceived;
@@ -13769,7 +13829,52 @@ const CashbackView = memo(({
         width: `${Math.min(100, pct)}%`
       }
     })));
-  })), showAdd && React.createElement(Modal, {
+  })), aaibCard && cbMonthTx.length > 0 && React.createElement("div", {
+    className: "card",
+    "data-testid": "aaib-online-cashback"
+  }, React.createElement("h3", {
+    className: "font-black text-sm mb-1"
+  }, "🛒 كاش باك AAIB المتوقع (أونلاين)"), React.createElement("p", {
+    className: "text-[10px] mb-3",
+    style: {
+      color: "var(--text-muted)"
+    }
+  }, "علّم المشتريات اللي اتعملت أونلاين. ", aaibCard.cashbackRate, "% على 250 فأكتر، السقف 5,000 في الشهر. اقتراح فقط، كشف البنك هو المرجع."), React.createElement("div", {
+    className: "space-y-1.5"
+  }, cbMonthTx.map(t => React.createElement("button", {
+    key: t.id,
+    type: "button",
+    onClick: () => toggleOnline(t),
+    className: "w-full flex items-center justify-between p-2 rounded-lg text-right",
+    style: {
+      background: t.online ? "rgba(16,185,129,0.12)" : "var(--bg-muted)"
+    }
+  }, React.createElement("span", {
+    className: "text-[11px] font-bold truncate flex-1"
+  }, t.online ? "✅ " : "⬜ ", t.description || t.category), React.createElement("span", {
+    className: "text-xs font-black money tabular"
+  }, fmt(t.amount))))), React.createElement("div", {
+    className: "flex justify-between items-center mt-3 p-2.5 rounded-lg",
+    style: {
+      background: "rgba(234,88,12,0.08)"
+    }
+  }, React.createElement("span", {
+    className: "text-xs font-black",
+    style: {
+      color: "#EA580C"
+    }
+  }, "🎁 كاش باك متوقع ", cbClaimBy ? `• اتصل قبل ${cbClaimBy}` : ""), React.createElement("span", {
+    className: "text-base font-black money tabular",
+    style: {
+      color: "#EA580C"
+    }
+  }, fmt(cbSuggested))), cbSuggested > 0 && React.createElement("button", {
+    type: "button",
+    onClick: addSuggestedTracker,
+    className: "btn btn-primary w-full text-xs py-2.5 mt-2"
+  }, React.createElement(Plus, {
+    size: 14
+  }), " إضافة كمتابع كاش باك")), showAdd && React.createElement(Modal, {
     isOpen: true,
     onClose: () => setShowAdd(false),
     title: "إضافة سجل كاش باك",
