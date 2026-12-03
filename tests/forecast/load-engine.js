@@ -1,7 +1,7 @@
 // يستخرج منطق الكروت من index.src.html (من غير تشغيل الصفحة) عشان نختبره بـ node.
 // الاستخدام: const E = require('./load-engine.js')(pathToIndexSrc)
 const fs = require("fs");
-module.exports = function (srcPath) {
+module.exports = function (srcPath, extraBody) {
   const src = fs.readFileSync(srcPath, "utf8").replace(/\r\n/g, "\n");
   const slice = (a, b) => {
     const i = src.indexOf(a);
@@ -26,7 +26,8 @@ module.exports = function (srcPath) {
     slice("const sameCardId = (a, b)", "let _appReady"),
     slice("const computeCardDebt = (data, card", "const computeCardAvailable"),
     slice("/* ═══════════════ CARD INSTALLMENTS ENGINE", "/* ═══════════════ MIGRATION V90"),
-    "return {computeCardPaymentPrediction,buildCardStatementEngine,computeCardDebt,computeCardInstallmentsInfo,getCycleKeyForDate,getCycleRange};",
+    extraBody || "",
+    "return {computeProjection: typeof _projection === \"undefined\" ? undefined : _projection,computeCardPaymentPrediction,buildCardStatementEngine,computeCardDebt,computeCardInstallmentsInfo,getCycleKeyForDate,getCycleRange};",
   ];
   return new Function(parts.join("\n"))();
 };

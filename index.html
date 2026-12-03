@@ -4131,6 +4131,88 @@ const computeNetWorth = (data, asOfDate = null) => {
     balances
   };
 };
+const computeProjection = (data, targetISO) => {
+  const target = parseISODate(targetISO);
+  if (!target) return null;
+  const upper = new Date(target.getFullYear(), target.getMonth(), target.getDate(), 23, 59, 59, 999);
+  const txs = (data?.transactions || []).map(t => {
+    if (!t || t.status === "paid" || t.source === "void" || isCarryoverMarker(t)) return t;
+    const d = parseISODate(t.date);
+    if (!d || d > upper) return t;
+    return {
+      ...t,
+      status: "paid"
+    };
+  });
+  const sim = {
+    ...data,
+    transactions: txs,
+    __txVersion: -1000000 - safeNumber(data?.__txVersion, 0)
+  };
+  const balances = computeBalancesAsOf(sim, upper);
+  const liquidity = ACCOUNT_KEYS.reduce((s, k) => s + safeNumber(balances[k]), 0);
+  const cards = (data?.cards || []).map(c => ({
+    id: c.id,
+    name: `${c.bank || ""} ${c.name || ""}`.trim() || "بطاقة",
+    last4: c.last4,
+    debt: Math.max(0, computeCardDebt(sim, c, upper))
+  }));
+  const cardDebt = cards.reduce((s, c) => s + c.debt, 0);
+  const paidByLoan = (data?.transactions || []).reduce((acc, t) => {
+    if (t.linkedLoanId && t.status === "paid") acc[t.linkedLoanId] = (acc[t.linkedLoanId] || 0) + safeNumber(t.amount);
+    return acc;
+  }, {});
+  const nowLoanDebt = (data?.loans || []).filter(l => !l.isReceivable && l.type !== "receivable" && !l.autoMonthly).reduce((s, l) => s + Math.max(0, safeNumber(l.totalAmount) - (safeNumber(l.prePaidAmount) + (paidByLoan[l.id] || 0))), 0);
+  const loanPaidByPlan = (data?.transactions || []).reduce((s, t) => {
+    if (!t || t.status === "paid" || t.type !== "expense") return s;
+    const d = parseISODate(t.date);
+    if (!d || d > upper) return s;
+    return /قرض|تسوية عقاري/.test(t.description || "") && !t.linkedCardId ? s + safeNumber(t.amount) : s;
+  }, 0);
+  const loanDebt = Math.max(0, nowLoanDebt - loanPaidByPlan);
+  const hanyPayable = computeHanyPayable(sim, upper);
+  const totalLiabilities = cardDebt + loanDebt + hanyPayable;
+  const rec = {};
+  (data?.recurringItems || []).forEach(r => {
+    if (!r || r.active === false || r.type !== "income" || !/قسط/.test(r.title || "") || !r.endMonth) return;
+    const [ey, em] = String(r.endMonth).split("-").map(Number);
+    if (!ey || !em) return;
+    let y = target.getFullYear(),
+      m = target.getMonth() + 1,
+      count = 0;
+    while (y < ey || y === ey && m <= em) {
+      const lastDay = new Date(y, m, 0).getDate();
+      const when = new Date(y, m - 1, Math.min(safeNumber(r.day, 1) || 1, lastDay), 12);
+      if (when > upper) count += 1;
+      m += 1;
+      if (m > 12) {
+        m = 1;
+        y += 1;
+      }
+    }
+    if (count > 0) rec[r.id] = {
+      name: (r.title || "").replace(/\s*\(.*\)\s*$/, ""),
+      count,
+      amount: count * safeNumber(r.amount)
+    };
+  });
+  const receivables = Object.values(rec);
+  const receivablesTotal = receivables.reduce((s, r) => s + r.amount, 0);
+  return {
+    target: targetISO,
+    balances,
+    liquidity,
+    cards,
+    cardDebt,
+    loanDebt,
+    hanyPayable,
+    totalLiabilities,
+    net: liquidity - totalLiabilities,
+    receivables,
+    receivablesTotal,
+    netAfterReceivables: liquidity - totalLiabilities + receivablesTotal
+  };
+};
 const FLOW = {
   INCOME: "income",
   CASH_EXPENSE: "cashExpense",
@@ -12084,6 +12166,119 @@ const RamadanMini = memo(() => {
     value: k
   }, RM_CITIES[k].n))))));
 });
+const ProjectionCard = memo(({
+  data
+}) => {
+  const [open, setOpen] = useState(false);
+  const [mode, setMode] = useState("eom");
+  const [custom, setCustom] = useState("");
+  const targetISO = useMemo(() => {
+    const n = new Date();
+    if (mode === "custom") return custom || "";
+    if (mode === "next") return getLocalISODate(new Date(n.getFullYear(), n.getMonth() + 1, 1));
+    return getLocalISODate(new Date(n.getFullYear(), n.getMonth() + 1, 0));
+  }, [mode, custom]);
+  const proj = useMemo(() => open && targetISO ? computeProjection(data, targetISO) : null, [open, targetISO, data]);
+  const Row = ({
+    label,
+    value,
+    strong,
+    neg
+  }) => React.createElement("div", {
+    className: "flex items-center justify-between py-1.5",
+    style: {
+      borderBottom: "1px solid var(--border)"
+    }
+  }, React.createElement("span", {
+    className: `text-[11px] ${strong ? "font-black" : "font-bold"}`,
+    style: {
+      color: strong ? "var(--text)" : "var(--text-muted)"
+    }
+  }, label), React.createElement("span", {
+    className: `text-xs money tabular ${strong ? "font-black" : "font-bold"} ${neg ? "text-red-600" : ""}`
+  }, fmt(value), " ج.م"));
+  return React.createElement("div", {
+    className: "card py-3"
+  }, React.createElement("button", {
+    onClick: () => setOpen(v => !v),
+    className: "w-full flex items-center justify-between active:scale-95"
+  }, React.createElement("span", {
+    className: "text-xs font-black"
+  }, "🔮 توقع الوضع المالي"), React.createElement(ChevronDown, {
+    size: 14,
+    style: {
+      transform: open ? "rotate(180deg)" : "none",
+      transition: "transform .2s"
+    }
+  })), open && React.createElement("div", {
+    className: "mt-3"
+  }, React.createElement("div", {
+    className: "flex gap-1.5 mb-2"
+  }, [["eom", "آخر الشهر"], ["next", "أول الشهر الجاي"], ["custom", "تاريخ"]].map(([k, l]) => React.createElement("button", {
+    key: k,
+    onClick: () => setMode(k),
+    className: `px-2.5 py-1 rounded-lg text-[10px] font-black ${mode === k ? "bg-indigo-600 text-white" : ""}`,
+    style: mode === k ? undefined : {
+      background: "var(--surface-2, #eef0f6)"
+    }
+  }, l))), mode === "custom" && React.createElement("input", {
+    type: "date",
+    value: custom,
+    min: getLocalISODate(),
+    onChange: e => setCustom(e.target.value),
+    className: "input mb-2 w-full"
+  }), proj ? React.createElement("div", null, React.createElement("p", {
+    className: "text-[10px] mb-1",
+    style: {
+      color: "var(--text-muted)"
+    }
+  }, "بتاريخ ", proj.target, " (المعلق بيتحسب إنه اتنفذ)"), ACCOUNT_KEYS.filter(k => Math.abs(proj.balances[k] || 0) > 0.005).map(k => React.createElement(Row, {
+    key: k,
+    label: data?.accountsData?.[k]?.label || k,
+    value: proj.balances[k]
+  })), React.createElement(Row, {
+    label: "إجمالي السيولة",
+    value: proj.liquidity,
+    strong: true
+  }), proj.cards.filter(c => c.debt > 0.005).map(c => React.createElement(Row, {
+    key: c.id,
+    label: `💳 ${c.name}${c.last4 ? " ••" + c.last4 : ""}`,
+    value: c.debt,
+    neg: true
+  })), proj.loanDebt > 0.005 && React.createElement(Row, {
+    label: "🏦 باقي القروض",
+    value: proj.loanDebt,
+    neg: true
+  }), proj.hanyPayable > 0.005 && React.createElement(Row, {
+    label: "🛒 دفتر هاني",
+    value: proj.hanyPayable,
+    neg: true
+  }), React.createElement(Row, {
+    label: "صافي المركز",
+    value: proj.net,
+    strong: true,
+    neg: proj.net < 0
+  }), proj.receivables.map(r => React.createElement(Row, {
+    key: r.name,
+    label: `⬅️ مستحق لك: ${r.name} (${r.count} قسط)`,
+    value: r.amount
+  })), proj.receivables.length > 0 && React.createElement(Row, {
+    label: "الصافي بعد المستحقات",
+    value: proj.netAfterReceivables,
+    strong: true,
+    neg: proj.netAfterReceivables < 0
+  }), React.createElement("p", {
+    className: "text-[9px] mt-2 leading-relaxed",
+    style: {
+      color: "var(--text-muted)"
+    }
+  }, "تقدير: مصروفات يومية غير مخططة مش محسوبة، وديون البطاقات هي الإجمالي المستحق مش القسط الشهري.")) : React.createElement("p", {
+    className: "text-[11px]",
+    style: {
+      color: "var(--text-muted)"
+    }
+  }, "اختار تاريخ.")));
+});
 const DashboardView = memo(({
   data,
   financeSnapshot,
@@ -12285,7 +12480,9 @@ const DashboardView = memo(({
     }
   }, "هاني")), React.createElement("p", {
     className: "text-sm font-black text-orange-600 money tabular"
-  }, formatAdaptive(hanyPayable)))), monthPendingCount > 0 && React.createElement("div", {
+  }, formatAdaptive(hanyPayable)))), React.createElement(ProjectionCard, {
+    data: data
+  }), monthPendingCount > 0 && React.createElement("div", {
     className: "card py-3",
     style: {
       background: "var(--warning-soft)",

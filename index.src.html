@@ -3227,6 +3227,68 @@ function getSunTimes(date, lat, lng, fajrAngle, ishaAngle) {
         };
       };
 
+      /* ═══ Projection — expected position at a future date (pending rows treated as happening) ═══ */
+      const computeProjection = (data, targetISO) => {
+        const target = parseISODate(targetISO);
+        if (!target) return null;
+        const upper = new Date(target.getFullYear(), target.getMonth(), target.getDate(), 23, 59, 59, 999);
+        const txs = (data?.transactions || []).map((t) => {
+          if (!t || t.status === "paid" || t.source === "void" || isCarryoverMarker(t)) return t;
+          const d = parseISODate(t.date);
+          if (!d || d > upper) return t;
+          return { ...t, status: "paid" };
+        });
+        // separate cache namespace so projected rows never collide with real balances
+        const sim = { ...data, transactions: txs, __txVersion: -1000000 - safeNumber(data?.__txVersion, 0) };
+        const balances = computeBalancesAsOf(sim, upper);
+        const liquidity = ACCOUNT_KEYS.reduce((s, k) => s + safeNumber(balances[k]), 0);
+        const cards = (data?.cards || []).map((c) => ({
+          id: c.id, name: `${c.bank || ""} ${c.name || ""}`.trim() || "بطاقة", last4: c.last4,
+          debt: Math.max(0, computeCardDebt(sim, c, upper)),
+        }));
+        const cardDebt = cards.reduce((s, c) => s + c.debt, 0);
+        // loans: today's remaining minus pending installments (rows carry no linkedLoanId) up to the target
+        const paidByLoan = (data?.transactions || []).reduce((acc, t) => {
+          if (t.linkedLoanId && t.status === "paid") acc[t.linkedLoanId] = (acc[t.linkedLoanId] || 0) + safeNumber(t.amount);
+          return acc;
+        }, {});
+        const nowLoanDebt = (data?.loans || [])
+          .filter((l) => !l.isReceivable && l.type !== "receivable" && !l.autoMonthly)
+          .reduce((s, l) => s + Math.max(0, safeNumber(l.totalAmount) - (safeNumber(l.prePaidAmount) + (paidByLoan[l.id] || 0))), 0);
+        const loanPaidByPlan = (data?.transactions || []).reduce((s, t) => {
+          if (!t || t.status === "paid" || t.type !== "expense") return s;
+          const d = parseISODate(t.date);
+          if (!d || d > upper) return s;
+          return /قرض|تسوية عقاري/.test(t.description || "") && !t.linkedCardId ? s + safeNumber(t.amount) : s;
+        }, 0);
+        const loanDebt = Math.max(0, nowLoanDebt - loanPaidByPlan);
+        const hanyPayable = computeHanyPayable(sim, upper);
+        const totalLiabilities = cardDebt + loanDebt + hanyPayable;
+        // receivables still to come after the target date: incoming installments from active recurring items
+        // (counted from the schedule so the full remaining count shows, not only rows already created)
+        const rec = {};
+        (data?.recurringItems || []).forEach((r) => {
+          if (!r || r.active === false || r.type !== "income" || !/قسط/.test(r.title || "") || !r.endMonth) return;
+          const [ey, em] = String(r.endMonth).split("-").map(Number);
+          if (!ey || !em) return;
+          let y = target.getFullYear(), m = target.getMonth() + 1, count = 0;
+          while (y < ey || (y === ey && m <= em)) {
+            const lastDay = new Date(y, m, 0).getDate();
+            const when = new Date(y, m - 1, Math.min(safeNumber(r.day, 1) || 1, lastDay), 12);
+            if (when > upper) count += 1;
+            m += 1; if (m > 12) { m = 1; y += 1; }
+          }
+          if (count > 0) rec[r.id] = { name: (r.title || "").replace(/\s*\(.*\)\s*$/, ""), count, amount: count * safeNumber(r.amount) };
+        });
+        const receivables = Object.values(rec);
+        const receivablesTotal = receivables.reduce((s, r) => s + r.amount, 0);
+        return {
+          target: targetISO, balances, liquidity, cards, cardDebt, loanDebt, hanyPayable, totalLiabilities,
+          net: liquidity - totalLiabilities, receivables, receivablesTotal,
+          netAfterReceivables: liquidity - totalLiabilities + receivablesTotal,
+        };
+      };
+
       /* ═══════════════ FLOW CLASSIFICATION ═══════════════ */
       const FLOW = {
         INCOME: "income", CASH_EXPENSE: "cashExpense", CARD_SPENDING: "cardSpending",
@@ -9842,6 +9904,67 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
         ));
       });
 
+      const ProjectionCard = memo(({ data }) => {
+        const [open, setOpen] = useState(false);
+        const [mode, setMode] = useState("eom");
+        const [custom, setCustom] = useState("");
+        const targetISO = useMemo(() => {
+          const n = new Date();
+          if (mode === "custom") return custom || "";
+          if (mode === "next") return getLocalISODate(new Date(n.getFullYear(), n.getMonth() + 1, 1));
+          return getLocalISODate(new Date(n.getFullYear(), n.getMonth() + 1, 0));
+        }, [mode, custom]);
+        const proj = useMemo(() => (open && targetISO ? computeProjection(data, targetISO) : null), [open, targetISO, data]);
+        const Row = ({ label, value, strong, neg }) => (
+          <div className="flex items-center justify-between py-1.5" style={{ borderBottom: "1px solid var(--border)" }}>
+            <span className={`text-[11px] ${strong ? "font-black" : "font-bold"}`} style={{ color: strong ? "var(--text)" : "var(--text-muted)" }}>{label}</span>
+            <span className={`text-xs money tabular ${strong ? "font-black" : "font-bold"} ${neg ? "text-red-600" : ""}`}>{fmt(value)} ج.م</span>
+          </div>
+        );
+        return (
+          <div className="card py-3">
+            <button onClick={() => setOpen((v) => !v)} className="w-full flex items-center justify-between active:scale-95">
+              <span className="text-xs font-black">🔮 توقع الوضع المالي</span>
+              <ChevronDown size={14} style={{ transform: open ? "rotate(180deg)" : "none", transition: "transform .2s" }} />
+            </button>
+            {open && (
+              <div className="mt-3">
+                <div className="flex gap-1.5 mb-2">
+                  {[["eom", "آخر الشهر"], ["next", "أول الشهر الجاي"], ["custom", "تاريخ"]].map(([k, l]) => (
+                    <button key={k} onClick={() => setMode(k)} className={`px-2.5 py-1 rounded-lg text-[10px] font-black ${mode === k ? "bg-indigo-600 text-white" : ""}`} style={mode === k ? undefined : { background: "var(--surface-2, #eef0f6)" }}>{l}</button>
+                  ))}
+                </div>
+                {mode === "custom" && (
+                  <input type="date" value={custom} min={getLocalISODate()} onChange={(e) => setCustom(e.target.value)} className="input mb-2 w-full" />
+                )}
+                {proj ? (
+                  <div>
+                    <p className="text-[10px] mb-1" style={{ color: "var(--text-muted)" }}>بتاريخ {proj.target} (المعلق بيتحسب إنه اتنفذ)</p>
+                    {ACCOUNT_KEYS.filter((k) => Math.abs(proj.balances[k] || 0) > 0.005).map((k) => (
+                      <Row key={k} label={(data?.accountsData?.[k]?.label) || k} value={proj.balances[k]} />
+                    ))}
+                    <Row label="إجمالي السيولة" value={proj.liquidity} strong />
+                    {proj.cards.filter((c) => c.debt > 0.005).map((c) => (
+                      <Row key={c.id} label={`💳 ${c.name}${c.last4 ? " ••" + c.last4 : ""}`} value={c.debt} neg />
+                    ))}
+                    {proj.loanDebt > 0.005 && <Row label="🏦 باقي القروض" value={proj.loanDebt} neg />}
+                    {proj.hanyPayable > 0.005 && <Row label="🛒 دفتر هاني" value={proj.hanyPayable} neg />}
+                    <Row label="صافي المركز" value={proj.net} strong neg={proj.net < 0} />
+                    {proj.receivables.map((r) => (
+                      <Row key={r.name} label={`⬅️ مستحق لك: ${r.name} (${r.count} قسط)`} value={r.amount} />
+                    ))}
+                    {proj.receivables.length > 0 && <Row label="الصافي بعد المستحقات" value={proj.netAfterReceivables} strong neg={proj.netAfterReceivables < 0} />}
+                    <p className="text-[9px] mt-2 leading-relaxed" style={{ color: "var(--text-muted)" }}>تقدير: مصروفات يومية غير مخططة مش محسوبة، وديون البطاقات هي الإجمالي المستحق مش القسط الشهري.</p>
+                  </div>
+                ) : (
+                  <p className="text-[11px]" style={{ color: "var(--text-muted)" }}>اختار تاريخ.</p>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      });
+
       const DashboardView = memo(({
         data, financeSnapshot, liveBalances, liquidityDual, netWorthData, walletVisibility,
         onToggleVisibility, dispatch, selectedYear, selectedMonth, transactions, cards,
@@ -9994,6 +10117,8 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
                 <p className="text-sm font-black text-orange-600 money tabular">{formatAdaptive(hanyPayable)}</p>
               </button>
             </div>
+
+            <ProjectionCard data={data} />
 
             {monthPendingCount > 0 && (
               <div className="card py-3" style={{ background: "var(--warning-soft)", borderColor: "var(--warning)" }}>
