@@ -8116,6 +8116,37 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
           return list;
         }, []);
 
+        const pendingMonthPurchases = useMemo(
+          () => (data.transactions || []).filter((t) =>
+            t && t.status === "pending" && isHanyPurchaseTx(t) &&
+            t.month === selectedMonth && (t.year || 2026) === selectedYear),
+          [data.transactions, selectedMonth, selectedYear],
+        );
+        const pendingMonthTotal = pendingMonthPurchases.reduce((s, t) => s + safeNumber(t.amount), 0);
+        const approveHanyMonth = useCallback(() => {
+          if (isMonthClosed(data, selectedYear, selectedMonth)) {
+            addNotification({ type: "error", title: "شهر مغلق", message: `${selectedMonth} ${selectedYear}` });
+            return;
+          }
+          if (pendingMonthPurchases.length === 0) return;
+          dispatch({
+            type: "SHOW_CONFIRM", danger: false,
+            title: "اعتماد صفوف هاني",
+            message: `اعتماد ${pendingMonthPurchases.length} صف بإجمالي ${fmt(pendingMonthTotal)} ج.م لشهر ${selectedMonth} ${selectedYear}. الاعتماد لا يحرك أي رصيد بنكي.`,
+            onConfirm: () => {
+              saveHistory();
+              const ids = new Set(pendingMonthPurchases.map((t) => t.id));
+              dispatch({
+                type: "UPDATE_TRANSACTIONS",
+                payload: (data.transactions || []).map((t) => (ids.has(t.id) ? { ...t, status: "paid", updatedAt: new Date().toISOString() } : t)),
+              });
+              addNotification({ type: "success", title: "تم اعتماد صفوف هاني", message: `${ids.size} صف` });
+              dispatch({ type: "HIDE_CONFIRM" });
+            },
+            onCancel: () => dispatch({ type: "HIDE_CONFIRM" }),
+          });
+        }, [data, selectedMonth, selectedYear, pendingMonthPurchases, pendingMonthTotal, saveHistory, dispatch, addNotification]);
+
         const handlePrintHany = useCallback((withMonthFilter = false) => {
           try {
             const opts = {
@@ -8418,6 +8449,11 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
                   <span className="text-xs font-black" style={{ color: "#EA580C" }}>🟠 رصيد إقفال الشهر</span>
                   <span className="text-lg font-black money tabular" style={{ color: "#EA580C" }}>{fmt(monthSummary.closing)}</span>
                 </div>
+                {pendingMonthPurchases.length > 0 && (
+                  <button type="button" onClick={approveHanyMonth} className="btn btn-primary w-full text-xs py-2.5" data-testid="approve-hany-month">
+                    <CheckCircle2 size={14} /> {`اعتماد صفوف الشهر (${pendingMonthPurchases.length} • ${fmt(pendingMonthTotal)})`}
+                  </button>
+                )}
               </div>
             </div>
 
