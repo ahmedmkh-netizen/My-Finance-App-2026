@@ -2821,14 +2821,11 @@ function famEditSend(tx,newAmount,newDesc,reason,isAdminAction){
 function initFirebaseAuth(){
   if(!auth||!db)return Promise.reject(new Error('no_firebase'));
   /* مرحلة 1 من تأمين قاعدة البيانات: حساب العيلة (إيميل/باسورد) بدل الدخول المجهول.
-     لو الحساب لسه مش متفعّل نرجع للدخول المجهول عشان التطبيق يفضل شغال (وبعد تفعيل القواعد الجديدة الحساب بس هو المسموح). */
+     الدخول المجهول اتقفل نهائيا من Firebase، فمفيش رجوع ليه.*/
   var FAMILY_AUTH_EMAIL='family@finance-app-2026.app', FAMILY_AUTH_PASS='dvF0i2y5UTRSltMi7RezbHPR1uz1';
   var cur=auth.currentUser;
   var signInP=(cur && cur.email===FAMILY_AUTH_EMAIL) ? Promise.resolve({user:cur})
-    : auth.signInWithEmailAndPassword(FAMILY_AUTH_EMAIL,FAMILY_AUTH_PASS).catch(function(e){
-        console.warn('family login failed, falling back to anonymous:',e&&e.code);
-        return auth.signInAnonymously();
-      });
+    : auth.signInWithEmailAndPassword(FAMILY_AUTH_EMAIL,FAMILY_AUTH_PASS);
   return signInP.then(function(cred){
     isAuthReady=true;
     docRef=db.collection(FAMILY_VIEW_PATH.collection).doc(FAMILY_VIEW_PATH.doc);  /* قراءة فقط: نسخة تنشرها دفتري. الكتابة بتروح family_ops */
