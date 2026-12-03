@@ -14,9 +14,9 @@ module.exports = function (srcPath) {
     "PAYMENT_METHODS_WITHOUT_ACCOUNT", "ACCOUNT_KEYS", "toPiasters", "fromPiasters",
     "isHanyRefund", "hasCashEffect",
     "getAccountInitialDate", "getAccountInitialBalance", "DEFAULT_ACCOUNTS",
-    "_balanceCache", "_balanceCacheKey", "computeBalancesAsOf", "computeHanyPayable", "computeProjection",
+    "_balanceCache", "_balanceCacheKey", "computeBalancesAsOf", "computeHanyPayable", "computeReceivables", "computeProjection",
   ];
   const body = names.map(def).join("\n");
-  const engine = loadEngine(srcPath, body + "\nconst _projection = computeProjection;");
+  const engine = loadEngine(srcPath, body + "\nconst _projection = computeProjection; const _receivables = computeReceivables;");
   return engine;
 };

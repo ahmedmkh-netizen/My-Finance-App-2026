@@ -3228,6 +3228,27 @@ function getSunTimes(date, lat, lng, fajrAngle, ishaAngle) {
         };
       };
 
+      /* ═══ Receivables — incoming installments (people who owe the user), counted from the recurring schedule ═══ */
+      const computeReceivables = (data, afterDate) => {
+        const upper = afterDate instanceof Date ? afterDate : endOfToday();
+        const target = upper;
+        const rec = {};
+        (data?.recurringItems || []).forEach((r) => {
+          if (!r || r.active === false || r.type !== "income" || !/قسط/.test(r.title || "") || !r.endMonth) return;
+          const [ey, em] = String(r.endMonth).split("-").map(Number);
+          if (!ey || !em) return;
+          let y = target.getFullYear(), m = target.getMonth() + 1, count = 0, last = null;
+          while (y < ey || (y === ey && m <= em)) {
+            const lastDay = new Date(y, m, 0).getDate();
+            const when = new Date(y, m - 1, Math.min(safeNumber(r.day, 1) || 1, lastDay), 12);
+            if (when > upper) { count += 1; last = `${y}-${String(m).padStart(2, "0")}`; }
+            m += 1; if (m > 12) { m = 1; y += 1; }
+          }
+          if (count > 0) rec[r.id] = { id: r.id, name: (r.title || "").replace(/\s*\(.*\)\s*$/, ""), count, monthly: safeNumber(r.amount), amount: count * safeNumber(r.amount), last };
+        });
+        return Object.values(rec);
+      };
+
       /* ═══ Projection — expected position at a future date (pending rows treated as happening) ═══ */
       const computeProjection = (data, targetISO) => {
         const target = parseISODate(targetISO);
@@ -3265,23 +3286,7 @@ function getSunTimes(date, lat, lng, fajrAngle, ishaAngle) {
         const loanDebt = Math.max(0, nowLoanDebt - loanPaidByPlan);
         const hanyPayable = computeHanyPayable(sim, upper);
         const totalLiabilities = cardDebt + loanDebt + hanyPayable;
-        // receivables still to come after the target date: incoming installments from active recurring items
-        // (counted from the schedule so the full remaining count shows, not only rows already created)
-        const rec = {};
-        (data?.recurringItems || []).forEach((r) => {
-          if (!r || r.active === false || r.type !== "income" || !/قسط/.test(r.title || "") || !r.endMonth) return;
-          const [ey, em] = String(r.endMonth).split("-").map(Number);
-          if (!ey || !em) return;
-          let y = target.getFullYear(), m = target.getMonth() + 1, count = 0;
-          while (y < ey || (y === ey && m <= em)) {
-            const lastDay = new Date(y, m, 0).getDate();
-            const when = new Date(y, m - 1, Math.min(safeNumber(r.day, 1) || 1, lastDay), 12);
-            if (when > upper) count += 1;
-            m += 1; if (m > 12) { m = 1; y += 1; }
-          }
-          if (count > 0) rec[r.id] = { name: (r.title || "").replace(/\s*\(.*\)\s*$/, ""), count, amount: count * safeNumber(r.amount) };
-        });
-        const receivables = Object.values(rec);
+        const receivables = computeReceivables(data, upper);
         const receivablesTotal = receivables.reduce((s, r) => s + r.amount, 0);
         return {
           target: targetISO, balances, liquidity, cards, cardDebt, loanDebt, hanyPayable, totalLiabilities,
@@ -10051,6 +10056,29 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
         );
       });
 
+      const ReceivablesCard = memo(({ data }) => {
+        const list = useMemo(() => computeReceivables(data, endOfToday()), [data]);
+        const total = list.reduce((s, r) => s + r.amount, 0);
+        if (!list.length) return null;
+        return (
+          <div className="card py-3">
+            <div className="flex items-center justify-between mb-2">
+              <span className="text-xs font-black">⬅️ مستحقاتك عند الناس</span>
+              <span className="text-xs font-black money tabular text-emerald-600">{fmt(total)} ج.م</span>
+            </div>
+            {list.map((r) => (
+              <div key={r.id} className="flex items-center justify-between py-1.5" style={{ borderTop: "1px solid var(--border)" }}>
+                <div className="min-w-0">
+                  <p className="text-[11px] font-bold truncate">{r.name}</p>
+                  <p className="text-[10px]" style={{ color: "var(--text-muted)" }}>باقي {r.count} قسط × {fmt(r.monthly)} • آخر قسط {r.last}</p>
+                </div>
+                <span className="text-xs font-black money tabular text-emerald-600">{fmt(r.amount)}</span>
+              </div>
+            ))}
+          </div>
+        );
+      });
+
       const DashboardView = memo(({
         data, financeSnapshot, liveBalances, liquidityDual, netWorthData, walletVisibility,
         onToggleVisibility, dispatch, selectedYear, selectedMonth, transactions, cards,
@@ -10204,6 +10232,7 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
               </button>
             </div>
 
+            <ReceivablesCard data={data} />
             <ProjectionCard data={data} />
 
             {monthPendingCount > 0 && (
