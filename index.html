@@ -8182,14 +8182,17 @@ const LoginScreen = ({
     }).finally(() => setIsLoading(false));
   };
   return React.createElement("div", {
-    className: "min-h-screen flex items-center justify-center p-6",
+    className: "flex items-center justify-center p-5 sm:p-8",
     style: {
-      background: "linear-gradient(135deg, #050A14 0%, #0A1628 40%, #1E2B4A 100%)"
+      minHeight: "100dvh",
+      background: "linear-gradient(135deg, #050A14 0%, #0A1628 40%, #1E2B4A 100%)",
+      paddingTop: "max(1.25rem, env(safe-area-inset-top))",
+      paddingBottom: "max(1.25rem, env(safe-area-inset-bottom))"
     }
   }, React.createElement("div", {
-    className: "w-full max-w-sm"
+    className: "w-full max-w-sm sm:max-w-md sm:rounded-3xl sm:p-10 sm:border sm:border-white/10 sm:bg-white/[0.04] sm:backdrop-blur-xl sm:shadow-2xl"
   }, React.createElement("div", {
-    className: "flex flex-col items-center mb-10"
+    className: "flex flex-col items-center mb-8 sm:mb-10"
   }, React.createElement("div", {
     className: "w-24 h-24 rounded-3xl flex items-center justify-center mb-6 shadow-2xl",
     style: {
@@ -8212,7 +8215,9 @@ const LoginScreen = ({
   }), " ", error), React.createElement("button", {
     onClick: handleGoogleLogin,
     disabled: isLoading,
-    className: "w-full bg-white text-slate-900 py-4 px-6 rounded-2xl font-black text-sm flex items-center justify-center gap-3 hover:bg-slate-100 active:scale-[0.98] shadow-xl disabled:opacity-50 transition-all"
+    autoFocus: true,
+    "aria-label": "الدخول بحساب Google",
+    className: "w-full bg-white text-slate-900 focus:outline-none focus-visible:ring-4 focus-visible:ring-indigo-400/60 py-4 px-6 rounded-2xl font-black text-sm flex items-center justify-center gap-3 hover:bg-slate-100 active:scale-[0.98] shadow-xl disabled:opacity-50 transition-all"
   }, isLoading ? React.createElement(React.Fragment, null, React.createElement("div", {
     className: "w-5 h-5 border-2 border-slate-900 border-t-transparent rounded-full animate-spin"
   }), "جاري الدخول...") : React.createElement(React.Fragment, null, React.createElement("img", {
@@ -8372,14 +8377,16 @@ const PinLockScreen = ({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [handleDigit, handleDelete, success]);
   return React.createElement("div", {
-    className: "fixed inset-0 z-[9999] flex flex-col items-center justify-center p-4 overflow-y-auto",
+    className: "fixed inset-0 z-[9999] flex flex-col items-center p-4 overflow-y-auto",
     style: {
-      background: "radial-gradient(circle at 50% 0%, #1E2B4A 0%, #0A1628 50%, #050A14 100%)"
+      background: "radial-gradient(circle at 50% 0%, #1E2B4A 0%, #0A1628 50%, #050A14 100%)",
+      paddingTop: "max(1rem, env(safe-area-inset-top))",
+      paddingBottom: "max(1rem, env(safe-area-inset-bottom))"
     }
   }, React.createElement("div", {
     className: "absolute top-0 left-1/2 -translate-x-1/2 w-full max-w-lg h-64 bg-[#635BFF] opacity-[0.08] blur-[100px] rounded-full pointer-events-none"
   }), React.createElement("div", {
-    className: `relative w-full max-w-[320px] flex flex-col items-center ${error ? "animate-shake" : ""}`
+    className: `relative w-full max-w-[320px] sm:max-w-[360px] my-auto flex flex-col items-center ${error ? "animate-shake" : ""}`
   }, React.createElement("div", {
     className: "flex flex-col items-center mb-6 sm:mb-8"
   }, React.createElement("div", {
@@ -8407,30 +8414,60 @@ const PinLockScreen = ({
     inputMode: "numeric",
     maxLength: 4,
     autoComplete: "off",
-    placeholder: "الرمز",
+    "aria-label": "رمز الدخول",
+    tabIndex: -1,
+    ref: el => {
+      if (el && !el.__f && window.matchMedia && window.matchMedia("(hover: hover) and (pointer: fine)").matches) {
+        el.__f = 1;
+        el.focus({
+          preventScroll: true
+        });
+      }
+    },
     onChange: e => {
       const v = e.target.value.replace(/\D/g, "");
       e.target.value = "";
       if (v) handleDigit(v);
     },
-    className: "w-full mb-4 p-3 rounded-xl text-center text-white bg-white/10 border border-white/20"
+    onKeyDown: e => {
+      if (e.key === "Backspace") {
+        e.preventDefault();
+        handleDelete();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        setPin("");
+      }
+    },
+    className: "sr-only"
   }), React.createElement("div", {
     className: "grid grid-cols-3 gap-3 w-full mb-6"
   }, ["1", "2", "3", "4", "5", "6", "7", "8", "9"].map(d => React.createElement("button", {
     key: d,
     type: "button",
     onClick: () => handleDigit(d),
-    className: `aspect-square rounded-[1.2rem] font-black text-xl sm:text-2xl transition-all duration-200 active:scale-90 select-none backdrop-blur-md ${lastPressed === d ? "bg-[#635BFF] text-white shadow-[0_0_20px_rgba(99,91,255,0.6)] scale-95 border-transparent" : "bg-white/[0.03] border border-white/[0.08] text-white hover:bg-white/[0.08] hover:border-white/[0.15] shadow-lg"}`
+    style: {
+      height: "clamp(52px, 9dvh, 72px)"
+    },
+    className: `rounded-[1.2rem] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#8B84FF] font-black text-xl sm:text-2xl transition-all duration-200 active:scale-90 select-none backdrop-blur-md ${lastPressed === d ? "bg-[#635BFF] text-white shadow-[0_0_20px_rgba(99,91,255,0.6)] scale-95 border-transparent" : "bg-white/[0.03] border border-white/[0.08] text-white hover:bg-white/[0.08] hover:border-white/[0.15] shadow-lg"}`
   }, d)), React.createElement("div", {
-    className: "aspect-square"
+    style: {
+      height: "clamp(52px, 9dvh, 72px)"
+    }
   }), React.createElement("button", {
     type: "button",
     onClick: () => handleDigit("0"),
-    className: `aspect-square rounded-[1.2rem] font-black text-xl sm:text-2xl transition-all duration-200 active:scale-90 select-none backdrop-blur-md ${lastPressed === "0" ? "bg-[#635BFF] text-white shadow-[0_0_20px_rgba(99,91,255,0.6)] scale-95 border-transparent" : "bg-white/[0.03] border border-white/[0.08] text-white hover:bg-white/[0.08] hover:border-white/[0.15] shadow-lg"}`
+    style: {
+      height: "clamp(52px, 9dvh, 72px)"
+    },
+    className: `rounded-[1.2rem] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#8B84FF] font-black text-xl sm:text-2xl transition-all duration-200 active:scale-90 select-none backdrop-blur-md ${lastPressed === "0" ? "bg-[#635BFF] text-white shadow-[0_0_20px_rgba(99,91,255,0.6)] scale-95 border-transparent" : "bg-white/[0.03] border border-white/[0.08] text-white hover:bg-white/[0.08] hover:border-white/[0.15] shadow-lg"}`
   }, "0"), React.createElement("button", {
     type: "button",
     onClick: handleDelete,
-    className: "aspect-square rounded-[1.2rem] flex items-center justify-center transition-all active:scale-90 bg-white/[0.02] hover:bg-red-500/10 hover:text-red-400 text-slate-400 border border-transparent hover:border-red-500/20"
+    "aria-label": "مسح",
+    style: {
+      height: "clamp(52px, 9dvh, 72px)"
+    },
+    className: "rounded-[1.2rem] flex items-center justify-center transition-all active:scale-90 bg-white/[0.02] hover:bg-red-500/10 hover:text-red-400 text-slate-400 border border-transparent hover:border-red-500/20"
   }, React.createElement(Delete, {
     size: 20
   }))), bioOn && React.createElement("button", {
