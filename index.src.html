@@ -1429,6 +1429,10 @@
       const HANY_TAB_CATEGORY = "مشتريات محل هاني";
       const HANY_SETTLE_CATEGORY = "سداد دفتر هاني";
       const HANY_REFUND_EFFECT = "refund";
+      /* سلف شخصية للغير — سلفة استثنائية لشخص: كل حركة عليها اسم المستفيد، والسداد بيرجّع الرصيد */
+      const ADVANCE_CATEGORY = "سلف شخصية للغير";
+      const ADVANCE_SETTLE_CATEGORY = "سداد سلفة";
+      const ADVANCE_UNNAMED = "غير محدد";
 
       const CATALOG = [
         { id: "inc_salary", label: "راتب شهري", type: "income", kind: "operational", group: "الدخل الأساسي", color: "#059669", aliases: ["راتب", "راتب الشهر"] },
@@ -1442,6 +1446,7 @@
         { id: "inc_emak_we", label: "عهدة إيماك WE", type: "income", kind: "operational", group: "العهد والتحويلات", color: "#8B5CF6" },
         { id: "inc_transfer_in", label: "تحويلات واردة", type: "income", kind: "financial", group: "العهد والتحويلات", color: "#4F46E5" },
         { id: "inc_company_reimb", label: "استرداد من الشركة", type: "income", kind: "financial", group: "العهد والتحويلات", color: "#0D9488", aliases: ["استرداد شركة", "رد مصاريف الشركة"] },
+        { id: "inc_advance_settle", label: "سداد سلفة", type: "income", kind: "financial", group: "العهد والتحويلات", color: "#059669", aliases: ["سداد سلفة شخصية", "سداد العمدة"] },
         { id: "inc_wallet_topup", label: "شحن محفظة", type: "income", kind: "financial", group: "العهد والتحويلات", color: "#0EA5E9" },
         { id: "inc_instant_topup", label: "شحن رصيد فوري", type: "income", kind: "financial", group: "العهد والتحويلات", color: "#CA8A04" },
         { id: "exp_daily", label: "مصروفات المعيشة اليومية", type: "expense", kind: "operational", group: "أساسيات المعيشة", color: "#D97706" },
@@ -1485,6 +1490,7 @@
         { id: "exp_wallet_pay", label: "محافظ الكترونية", type: "expense", kind: "financial", group: "تحويلات مالية", color: "#0369A1" },
         { id: "exp_cash_out", label: "مصروف نقدي", type: "expense", kind: "operational", group: "تحويلات مالية", color: "#65A30D" },
         { id: "exp_for_others", label: "مشتريات للغير", type: "expense", kind: "operational", group: "للغير", color: "#7C3AED" },
+        { id: "exp_person_advance", label: "سلف شخصية للغير", type: "expense", kind: "operational", group: "للغير", color: "#0EA5E9", aliases: ["سلفة شخصية", "سلف شخصية", "مستحقات العمدة", "مشتريات العمدة", "سلفة شخصية العمدة"] },
         { id: "exp_custody_inv", label: "فواتير عهدة", type: "expense", kind: "operational", group: "العهد", color: "#0369A1" },
         { id: "exp_custody_spend", label: "مصروفات عهدة", type: "expense", kind: "operational", group: "العهد", color: "#0EA5E9" },
         { id: "adj_reconcile", label: "تسوية رصيد", type: "expense", kind: "adjustment", group: "تسويات", color: "#D97706" },
@@ -1531,6 +1537,15 @@
       const isHanySettleCategory = (cat) => normalizeCategory(cat) === HANY_SETTLE_CATEGORY;
       const isHanyRefund = (t) =>
         t && t.hanyEffect === HANY_REFUND_EFFECT && isHanyShopCategory(t.category);
+      const isAdvanceCategory = (cat) => normalizeCategory(cat) === ADVANCE_CATEGORY;
+      const isAdvanceSettleCategory = (cat) => normalizeCategory(cat) === ADVANCE_SETTLE_CATEGORY;
+      const isAdvanceSettleTx = (t) =>
+        !!t && (isAdvanceSettleCategory(t.category) || (t.type === "income" && t.subType === "advance-settle"));
+      const isAdvanceTx = (t) => !!t && (isAdvanceCategory(t.category) || isAdvanceSettleCategory(t.category));
+      const advanceName = (t) => {
+        const n = String(t?.beneficiaryName || "").trim();
+        return n || ADVANCE_UNNAMED;
+      };
       const isBankFee = (tx) => BANK_FEE_CATEGORIES.has(normalizeCategory(tx?.category));
       const isFinancial = (cat) => FINANCIAL_CATEGORIES.has(normalizeCategory(cat));
       const getCategoryMeta = (cat) =>
@@ -3244,6 +3259,54 @@ function getSunTimes(date, lat, lng, fajrAngle, ishaAngle) {
         return Object.values(rec);
       };
 
+      /* ═══ سلف شخصية — مجمّعة حسب المستفيد: مشتريات − سدادات = الرصيد، على أي كارت أو حساب ═══ */
+      const computeAdvances = (data) => {
+        const groups = new Map();
+        (data?.transactions || []).forEach((t) => {
+          if (!t || t.status === "void" || t.source === "void" || isCarryoverMarker(t)) return;
+          if (!isAdvanceTx(t)) return;
+          const name = advanceName(t);
+          if (!groups.has(name)) groups.set(name, { name, list: [] });
+          groups.get(name).list.push(t);
+        });
+        return Array.from(groups.values())
+          .map((g) => {
+            const chrono = g.list
+              .slice()
+              .sort((a, b) => String(a.date || "").localeCompare(String(b.date || "")));
+            let running = 0;
+            const rows = chrono.map((t) => {
+              const amount = safeNumber(t.amount);
+              const isSettle = isAdvanceSettleTx(t);
+              running += isSettle ? -amount : amount;
+              return { tx: t, amount, isSettle, balance: roundMoney(running) };
+            });
+            const purchases = rows.filter((r) => !r.isSettle);
+            const settlements = rows.filter((r) => r.isSettle);
+            const totalPurchases = roundMoney(purchases.reduce((s2, r) => s2 + r.amount, 0));
+            const totalSettlements = roundMoney(settlements.reduce((s2, r) => s2 + r.amount, 0));
+            const pendingTotal = roundMoney(
+              purchases.filter((r) => r.tx.status !== "paid").reduce((s2, r) => s2 + r.amount, 0),
+            );
+            return {
+              name: g.name, rows, purchases, settlements,
+              totalPurchases, totalSettlements, pendingTotal,
+              balance: roundMoney(totalPurchases - totalSettlements),
+              count: purchases.length,
+              lastDate: rows.length ? rows[rows.length - 1].tx.date : "",
+            };
+          })
+          .sort((a, b) => b.balance - a.balance || String(a.name).localeCompare(String(b.name)));
+      };
+      const advanceMerchant = (t) => {
+        const raw = String(t?.description || "").trim();
+        let m = raw.replace(/^مشتريات\s*:\s*/, "").replace(/^سداد[^-—:]*[-—:]?\s*/, "").trim();
+        const bn = String(t?.beneficiaryName || "").trim();
+        if (bn && m.endsWith(bn)) m = m.slice(0, -bn.length).trim();
+        return m || raw || "—";
+      };
+      const advanceRowAr = (t) => String(t?.simpleAr || "").trim() || advanceMerchant(t);
+      const advanceRowEn = (t) => String(t?.simpleEn || "").trim();
       /* ═══ Projection — expected position at a future date (pending rows treated as happening) ═══ */
       const computeProjection = (data, targetISO) => {
         const target = parseISODate(targetISO);
@@ -5423,6 +5486,87 @@ const getCycleRange = (card, cycleKey) => {
         return wrapReportHtml(
           `<div style="position:relative">${watermark}${content}</div>`,
           reportTitle,
+        );
+      };
+
+      /* ═══════════════ كشف سلفة شخصية — عربي / إنجليزي، لكل مستفيد ═══════════════ */
+      const ADVANCE_EN_METHOD = {
+        cib_card: "CIB Titanium ••••1016", cib_swype: "CIB SWYPE ••••6015",
+        aaib_card: "AAIB Signature ••••3391", adib_card: "ADIB Tainum ••••9982",
+        cib_savings: "CIB Savings •1809", aaib_savings: "AAIB Savings •2106",
+        cash: "Cash", fawry: "Fawry wallet", etisalat: "Etisalat wallet",
+        hany_tab: "Hani ledger",
+      };
+      const advanceEnMethod = (m) => ADVANCE_EN_METHOD[m] || (m ? String(m) : "—");
+      const advanceEnStatus = (t) => (t?.status === "paid" ? "Approved" : "Pending");
+
+      const generateAdvancesStatement = (data, beneficiary) => {
+        const groups = computeAdvances(data);
+        const st = groups.find((g) => g.name === beneficiary) || groups[0] || {
+          name: beneficiary || ADVANCE_UNNAMED, rows: [], totalPurchases: 0,
+          totalSettlements: 0, pendingTotal: 0, balance: 0, lastDate: "",
+        };
+        const who = st.name;
+        const title = `كشف سلفة شخصية — ${who} · Personal Advance`;
+        const rowHtml = st.rows.map((r) => {
+          const t = r.tx;
+          const merchant = advanceMerchant(t);
+          const simpleAr = String(t.simpleAr || "").trim();
+          const simpleEn = String(t.simpleEn || "").trim();
+          const arDesc = r.isSettle ? `سداد سلفة — ${who}` : (simpleAr || `مشتريات: ${merchant}`);
+          const enDesc = r.isSettle ? `Advance repayment — ${who}` : (simpleEn || `Purchase: ${merchant}`);
+          return `
+          <tr>
+            <td class="col-date">${escapeHtml(t.date || "")}<div class="desc-sub">${escapeHtml(formatArabicDate(t.date))}</div></td>
+            <td class="col-desc">
+              <div class="desc-main">${escapeHtml(arDesc)}</div>
+              <div class="desc-sub mono" dir="ltr" style="text-align:right">${escapeHtml(enDesc)}</div>
+            </td>
+            <td class="col-balance">${escapeHtml(getMethodLabel(t.method))}<div class="desc-sub mono" dir="ltr" style="text-align:right">${escapeHtml(advanceEnMethod(t.method))}</div></td>
+            <td style="text-align:center;font-weight:800;color:${t.status === "paid" ? "#059669" : "#D97706"}">${t.status === "paid" ? "معتمدة" : "معلقة"}<div class="desc-sub mono" dir="ltr">${escapeHtml(advanceEnStatus(t))}</div></td>
+            <td class="col-amount debit" dir="ltr">${r.isSettle ? "—" : fmt(r.amount)}</td>
+            <td class="col-amount credit" dir="ltr">${r.isSettle ? fmt(r.amount) : "—"}</td>
+            <td class="col-balance" dir="ltr" style="font-weight:900;color:#0A1628">${fmt(r.balance)}</td>
+          </tr>`;
+        }).join("");
+
+        const content = `
+          ${buildReportHeader(title, { badge: `سلفة شخصية · Advance` })}
+          <div class="report-hero-strip">
+            <div class="hero-cell opening"><div class="hero-label">📊 الرصيد المستحق · Balance due</div><div class="hero-value">${fmt(st.balance)} ج.م</div></div>
+            <div class="hero-cell purchases"><div class="hero-label">🛒 إجمالي المشتريات · Purchases</div><div class="hero-value">${fmt(st.totalPurchases)} ج.م</div></div>
+            <div class="hero-cell settlements"><div class="hero-label">💵 إجمالي السدادات · Settlements</div><div class="hero-value">${fmt(st.totalSettlements)} ج.م</div></div>
+          </div>
+          <div class="report-kpi-grid">
+            <div class="report-kpi accent"><div class="kpi-label">عدد الحركات · Entries</div><div class="kpi-value">${st.rows.length}</div></div>
+            <div class="report-kpi warning"><div class="kpi-label">معلّق · Pending</div><div class="kpi-value">${fmt(st.pendingTotal)}</div></div>
+            <div class="report-kpi info"><div class="kpi-label">آخر حركة · Last entry</div><div class="kpi-value" style="font-size:11px">${escapeHtml(st.lastDate || "—")}</div></div>
+            <div class="report-kpi success"><div class="kpi-label">المستفيد · Beneficiary</div><div class="kpi-value" style="font-size:11px">${escapeHtml(who)}</div></div>
+          </div>
+          <div class="report-section-title"><span>📄 سجل الحركات التفصيلي · Detailed entries</span><span class="section-sub">${st.rows.length} بند · entries</span></div>
+          <table class="report-table">
+            <thead><tr>
+              <th style="width:70px">التاريخ<div class="desc-sub" style="color:#CBD5E1">Date</div></th>
+              <th>البيان<div class="desc-sub" style="color:#CBD5E1">Description</div></th>
+              <th style="width:120px">الكارت / الحساب<div class="desc-sub" style="color:#CBD5E1">Card / Account</div></th>
+              <th style="width:72px;text-align:center">الحالة<div class="desc-sub" style="color:#CBD5E1">Status</div></th>
+              <th style="width:80px">مدين<div class="desc-sub" style="color:#CBD5E1">Debit</div></th>
+              <th style="width:80px">دائن<div class="desc-sub" style="color:#CBD5E1">Credit</div></th>
+              <th style="width:85px">الرصيد<div class="desc-sub" style="color:#CBD5E1">Balance</div></th>
+            </tr></thead>
+            <tbody>${rowHtml}</tbody>
+          </table>
+          <div class="report-totals-box">
+            <div class="report-totals-row"><span class="total-label">🛒 إجمالي المشتريات · Total purchases</span><span class="total-value debit"><span dir="ltr">+${fmt(st.totalPurchases)}</span> ج.م</span></div>
+            <div class="report-totals-row"><span class="total-label">💵 إجمالي السدادات · Total settlements</span><span class="total-value credit"><span dir="ltr">${st.totalSettlements > 0 ? "−" + fmt(st.totalSettlements) : fmt(0)}</span> ج.م</span></div>
+            <div class="report-totals-row"><span class="total-label">⏳ منها معلّق · Of which pending</span><span class="total-value" style="color:#D97706"><span dir="ltr">${fmt(st.pendingTotal)}</span> ج.م</span></div>
+            <div class="report-totals-row final"><span class="total-label">📊 الرصيد المستحق · Balance due</span><span class="total-value"><span dir="ltr">${fmt(st.balance)}</span> ج.م</span></div>
+          </div>
+          ${buildReportFooter(`كشف سلفة شخصية — ${who} · Personal advance statement — ${who}`)}
+        `;
+        return wrapReportHtml(
+          `<div style="position:relative"><div class="report-watermark">${escapeHtml(who)}</div>${content}</div>`,
+          title,
         );
       };
 
@@ -10157,17 +10301,101 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
         );
       });
 
-      const ReceivablesCard = memo(({ data }) => {
+      const ReceivablesCard = memo(({ data, dispatch, addNotification }) => {
+        const [tab, setTab] = useState("inst");
+        const [advSel, setAdvSel] = useState("");
+        const [settleOpen, setSettleOpen] = useState(false);
+        const [settleAmount, setSettleAmount] = useState("");
+        const [settleName, setSettleName] = useState("");
+        const [settleMethod, setSettleMethod] = useState("cib_savings");
+        const [settleDate, setSettleDate] = useState(getLocalISODate());
+        const [editTx, setEditTx] = useState(null);
+        const [editAr, setEditAr] = useState("");
+        const [editEn, setEditEn] = useState("");
         const list = useMemo(() => computeReceivables(data, endOfToday()), [data]);
-        const total = list.reduce((s, r) => s + r.amount, 0);
-        if (!list.length) return null;
+        const groups = useMemo(() => computeAdvances(data), [data]);
+        const instTotal = list.reduce((s, r) => s + r.amount, 0);
+        const advTotal = groups.reduce((s, g) => s + g.balance, 0);
+        if (!list.length && !groups.length) return null;
+        const selected = groups.find((g) => g.name === advSel) || groups[0] || null;
+        const activeTab = list.length === 0 ? "adv" : groups.length ? tab : "inst";
+        const grandTotal = instTotal + advTotal;
+
+        const openSettle = () => {
+          const bal = selected ? selected.balance : 0;
+          setSettleAmount(bal > 0 ? String(bal) : "");
+          setSettleName(selected && selected.name !== ADVANCE_UNNAMED ? selected.name : "");
+          setSettleMethod("cib_savings");
+          setSettleDate(getLocalISODate());
+          setSettleOpen(true);
+        };
+        const doSettle = () => {
+          const amt = roundMoney(parseNumberInput(settleAmount) || 0);
+          const nm = String(settleName || "").trim();
+          if (!amt || amt <= 0) { addNotification({ type: "error", title: "أدخل مبلغ صالح" }); return; }
+          if (nm.length < 2) { addNotification({ type: "error", title: "اكتب اسم المستفيد" }); return; }
+          const d = parseISODate(settleDate) || new Date();
+          const y = d.getFullYear();
+          const m = ALL_MONTHS[d.getMonth()];
+          if (isMonthClosed(data, y, m)) { addNotification({ type: "error", title: `شهر ${m} ${y} مغلق` }); return; }
+          const newTx = {
+            id: getSafeId(), type: "income", subType: "advance-settle", kind: KIND.FINANCIAL,
+            category: ADVANCE_SETTLE_CATEGORY, beneficiaryName: nm,
+            amount: amt, description: `سداد سلفة — ${nm}`,
+            method: settleMethod, date: getLocalISODate(d), month: m, year: y, monthIndex: d.getMonth(),
+            status: "paid", source: "advance-settle", affectsCash: true,
+            createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+          };
+          dispatch({ type: "UPDATE_TRANSACTIONS", payload: sortTransactions([newTx, ...(data.transactions || [])]) });
+          addNotification({ type: "success", title: "تم تسجيل السداد", message: `${fmt(amt)} ج.م — ${nm}`, duration: 5000 });
+          setSettleOpen(false);
+          setSettleAmount("");
+        };
+        const openEdit = (tx) => {
+          setEditTx(tx);
+          setEditAr(String(tx.simpleAr || ""));
+          setEditEn(String(tx.simpleEn || ""));
+        };
+        const saveEdit = () => {
+          if (!editTx) return;
+          const ar = String(editAr || "").trim();
+          const en = String(editEn || "").trim();
+          dispatch({ type: "UPDATE_TRANSACTIONS", payload: (data.transactions || []).map((x) => x.id === editTx.id ? { ...x, simpleAr: ar || undefined, simpleEn: en || undefined, updatedAt: new Date().toISOString() } : x) });
+          setEditTx(null);
+          addNotification({ type: "success", title: "تم حفظ الوصف", duration: 3000 });
+        };
+        const printStatement = () => {
+          if (!selected) return;
+          openPrintWindow(generateAdvancesStatement(data, selected.name), `كشف سلفة — ${selected.name}`, { autoPrint: true });
+        };
+
         return (
           <div className="card py-3">
             <div className="flex items-center justify-between mb-2">
               <span className="text-xs font-black">⬅️ مستحقات لدى الغير</span>
-              <span className="text-xs font-black money tabular text-emerald-600">{fmt(total)} ج.م</span>
+              <span className="text-xs font-black money tabular text-emerald-600">{fmt(grandTotal)} ج.م</span>
             </div>
-            {list.map((r) => (
+
+            {list.length > 0 && groups.length > 0 && (
+              <div className="flex gap-1.5 mb-2">
+                <button
+                  onClick={() => setTab("inst")}
+                  className="flex-1 rounded-full text-[10px] font-black py-1.5"
+                  style={activeTab === "inst"
+                    ? { background: "var(--accent-soft)", color: "var(--accent-dark)" }
+                    : { background: "var(--bg-muted)", color: "var(--text-secondary)" }}
+                >أقساط · {fmt(instTotal)}</button>
+                <button
+                  onClick={() => setTab("adv")}
+                  className="flex-1 rounded-full text-[10px] font-black py-1.5"
+                  style={activeTab === "adv"
+                    ? { background: "var(--accent-soft)", color: "var(--accent-dark)" }
+                    : { background: "var(--bg-muted)", color: "var(--text-secondary)" }}
+                >سلف شخصية · {fmt(advTotal)}</button>
+              </div>
+            )}
+
+            {activeTab === "inst" && list.map((r) => (
               <div key={r.id} className="flex items-center justify-between py-1.5" style={{ borderTop: "1px solid var(--border)" }}>
                 <div className="min-w-0">
                   <p className="text-[11px] font-bold truncate">{r.name}</p>
@@ -10176,6 +10404,112 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
                 <span className="text-xs font-black money tabular text-emerald-600">{fmt(r.amount)}</span>
               </div>
             ))}
+
+            {activeTab === "adv" && selected && (
+              <>
+                {groups.length > 1 && (
+                  <div className="flex gap-1.5 mb-2 overflow-x-auto">
+                    {groups.map((g) => (
+                      <button
+                        key={g.name}
+                        onClick={() => setAdvSel(g.name)}
+                        className="rounded-full px-2.5 py-1 text-[10px] font-black flex-shrink-0"
+                        style={g.name === selected.name
+                          ? { background: "var(--accent-soft)", color: "var(--accent-dark)" }
+                          : { background: "var(--bg-muted)", color: "var(--text-secondary)" }}
+                      >{g.name} · {fmt(g.balance)}</button>
+                    ))}
+                  </div>
+                )}
+                <div className="flex items-center gap-2 mb-1.5 rounded-xl px-2.5 py-2" style={{ background: "var(--bg-card-alt)", border: "1px solid var(--border-subtle)" }}>
+                  <div className="w-7 h-7 rounded-full flex items-center justify-center text-[12px] font-black flex-shrink-0" style={{ background: "var(--accent-soft)", color: "var(--accent-dark)" }}>{selected.name.slice(0, 1)}</div>
+                  <div className="flex-1 min-w-0">
+                    <p className="text-[11px] font-black truncate">{selected.name}</p>
+                    <p className="text-[10px] truncate" style={{ color: "var(--text-muted)" }}>{selected.count} حركة — أي كارت أو حساب</p>
+                  </div>
+                  {selected.pendingTotal > 0 && (
+                    <span className="text-[9.5px] font-black px-2 py-0.5 rounded-full flex-shrink-0" style={{ background: "var(--warning-soft)", color: "var(--warning)" }}>معلّق {fmt(selected.pendingTotal)}</span>
+                  )}
+                </div>
+                {selected.rows.slice().reverse().map((r) => (
+                  <div key={r.tx.id} className="flex items-center justify-between py-2" style={{ borderTop: "1px solid var(--border)" }}>
+                    <div className="min-w-0 flex-1">
+                      <p className="text-[11px] font-bold truncate">{r.isSettle ? "سداد سلفة" : advanceRowAr(r.tx)}</p>
+                      <p className="text-[10px] truncate" style={{ color: "var(--text-muted)" }}>{formatArabicDate(r.tx.date)} • {getMethodLabel(r.tx.method)}{r.tx.status !== "paid" ? " · معلقة" : ""}{!r.isSettle && advanceRowEn(r.tx) ? " · " + advanceRowEn(r.tx) : ""}</p>
+                    </div>
+                    {!r.isSettle && (
+                      <button onClick={() => openEdit(r.tx)} className="rounded-full px-2 py-1 text-[10px] font-black flex-shrink-0" style={{ background: "var(--bg-muted)", color: "var(--text-muted)" }}>✏️</button>
+                    )}
+                    <div className="flex items-center gap-1.5 flex-shrink-0">
+                      {r.isSettle && <span className="text-[9.5px] font-black px-2 py-0.5 rounded-full" style={{ background: "var(--success-soft)", color: "var(--success)" }}>سداد</span>}
+                      <span className="text-xs font-black money tabular" style={{ color: r.isSettle ? "var(--success)" : "var(--text-primary)" }}>{r.isSettle ? "−" : "+"}{fmt(r.amount)}</span>
+                    </div>
+                  </div>
+                ))}
+                <div className="flex items-center justify-between mt-2 pt-2" style={{ borderTop: "1px dashed var(--border-strong)" }}>
+                  <div className="min-w-0">
+                    <p className="text-[10px]" style={{ color: "var(--text-muted)" }}>الإجمالي اللي على {selected.name}</p>
+                    <p className="text-sm font-black money tabular text-emerald-600">{fmt(selected.balance)} ج.م</p>
+                  </div>
+                  <div className="flex items-center gap-1.5 flex-shrink-0">
+                    <button onClick={printStatement} className="rounded-full px-3 py-1.5 text-[10px] font-black" style={{ background: "var(--bg-muted)", color: "var(--text-secondary)" }}>🖨️ كشف</button>
+                    <button onClick={openSettle} className="rounded-full px-3 py-1.5 text-[10px] font-black text-white" style={{ background: "var(--accent)" }}>تسجيل سداد</button>
+                  </div>
+                </div>
+              </>
+            )}
+
+            <Modal isOpen={!!editTx} onClose={() => setEditTx(null)} title="وصف بسيط للحركة" icon="✏️" size="md">
+              <div className="space-y-3">
+                <p className="text-[11px] leading-relaxed" style={{ color: "var(--text-muted)" }}>
+                  اكتب الغرض بكلامك بدل اسم التاجر. بيظهر في التاب وفي الكشف المطبوع.
+                </p>
+                <div>
+                  <label className="text-[11px] font-bold" style={{ color: "var(--text-muted)" }}>الوصف بالعربي</label>
+                  <input className="input-field font-bold text-sm py-2.5" value={editAr} onChange={(e) => setEditAr(e.target.value)} placeholder="تموين بنزين" />
+                </div>
+                <div>
+                  <label className="text-[11px] font-bold" style={{ color: "var(--text-muted)" }}>Description in English</label>
+                  <input className="input-field font-bold text-sm py-2.5" dir="ltr" value={editEn} onChange={(e) => setEditEn(e.target.value)} placeholder="Fuel top-up" />
+                </div>
+                <button onClick={saveEdit} className="w-full py-2.5 rounded-xl text-sm font-black text-white" style={{ background: "var(--accent)" }}>حفظ</button>
+              </div>
+            </Modal>
+            <Modal isOpen={settleOpen} onClose={() => setSettleOpen(false)} title="سداد سلفة" icon="💵" size="md">
+              <div className="space-y-3">
+                <p className="text-[11px] leading-relaxed" style={{ color: "var(--text-muted)" }}>
+                  بيتسجل «سداد سلفة» كدخل على الحساب اللي تختاره، ورصيد المستفيد بيقل. الكارت ما بيتغيّرش.
+                </p>
+                <div>
+                  <label className="text-[11px] font-bold" style={{ color: "var(--text-muted)" }}>المستفيد</label>
+                  <input
+                    className="input-field font-bold text-sm py-2.5"
+                    value={settleName}
+                    onChange={(e) => setSettleName(e.target.value)}
+                    placeholder="اسم المستفيد"
+                  />
+                </div>
+                <div>
+                  <label className="text-[11px] font-bold" style={{ color: "var(--text-muted)" }}>المبلغ</label>
+                  <input
+                    className="input-field text-lg font-black money tabular"
+                    inputMode="decimal" value={settleAmount}
+                    onChange={(e) => setSettleAmount(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label className="text-[11px] font-bold" style={{ color: "var(--text-muted)" }}>يدخل على</label>
+                  <PickerSelect className="input-field text-sm" value={settleMethod} onChange={(e) => setSettleMethod(e.target.value)}>
+                    {HANY_SETTLE_ALLOWED_METHODS.map((m) => (<option key={m} value={m}>{getMethodLabel(m)}</option>))}
+                  </PickerSelect>
+                </div>
+                <div>
+                  <label className="text-[11px] font-bold" style={{ color: "var(--text-muted)" }}>التاريخ</label>
+                  <input type="date" className="input-field text-sm" value={settleDate} onChange={(e) => setSettleDate(e.target.value)} />
+                </div>
+                <button onClick={doSettle} className="w-full py-2.5 rounded-xl text-sm font-black text-white" style={{ background: "var(--accent)" }}>تسجيل السداد</button>
+              </div>
+            </Modal>
           </div>
         );
       });
@@ -10333,7 +10667,7 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
               </button>
             </div>
 
-            <ReceivablesCard data={data} />
+            <ReceivablesCard data={data} dispatch={dispatch} addNotification={addNotification} />
             <ProjectionCard data={data} />
 
             {monthPendingCount > 0 && (
@@ -16265,7 +16599,9 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
           saveHistory();
           const newTx = {
             id: getSafeId(), type: parsed.type, subType: parsed.subType,
-            kind: KIND.OPERATIONAL, category: normalizeCategory(category),
+            kind: KIND.OPERATIONAL,
+            category: /العمدة/.test(String(parsed.rawText || rawText || "")) ? ADVANCE_CATEGORY : normalizeCategory(category),
+            beneficiaryName: /العمدة/.test(String(parsed.rawText || rawText || "")) ? "العمدة" : undefined,
             amount: roundMoney(amt), description: parsed.description || "SMS import",
             method, date: manualDate || parsed.date, month, year, monthIndex: d.getMonth(),
             status: markPaid ? "paid" : "pending", source: "sms", smsRawText: parsed.rawText, smsRef: parsed.ref || undefined,
@@ -18719,7 +19055,7 @@ useEffect(() => {
           if (!amountCheck.valid) errors.amount = amountCheck.error;
           if (!formData.category) errors.category = "اختر الفئة";
           if (!formData.date) errors.date = "اختر التاريخ";
-          if (formData.category === "مشتريات للغير" && String(formData.beneficiaryName || "").trim().length < 2) errors.beneficiaryName = "اكتب اسم المستفيد";
+          if ((formData.category === "مشتريات للغير" || isAdvanceCategory(formData.category)) && String(formData.beneficiaryName || "").trim().length < 2) errors.beneficiaryName = "اكتب اسم المستفيد";
 
           if (Object.keys(errors).length > 0) {
             saveLockRef.current = false;
@@ -18824,7 +19160,7 @@ useEffect(() => {
                 kind: finalKind || cleanFormData.kind,
                 linkedCardId: syncLinkedCardId,
                 cardLast4: syncCardLast4,
-                beneficiaryName: formData.category === "مشتريات للغير" ? String(formData.beneficiaryName || "").trim() : undefined,
+                beneficiaryName: (formData.category === "مشتريات للغير" || isAdvanceCategory(formData.category)) ? String(formData.beneficiaryName || "").trim() : undefined,
                 quantity: formData.quantity ? Number(formData.quantity) : undefined,
                 unitPrice: formData.unitPrice ? Number(formData.unitPrice) : undefined,
                 time: formData.time || undefined,
@@ -19823,7 +20159,7 @@ useEffect(() => {
                               </PickerSelect>
                             </div>
                           </div>
-                          {formData.category === "مشتريات للغير" && (
+                          {(formData.category === "مشتريات للغير" || isAdvanceCategory(formData.category)) && (
                             <div className="mt-3">
                               <label className="block text-[11px] font-bold mb-1.5" style={{ color: "var(--text-muted)" }}>اسم المستفيد *</label>
                               <input
