@@ -1940,7 +1940,6 @@ const famImportSummary = results => {
 const LAST_SYNC_LS_KEY = "v88_last_sync_ts";
 const ALLOWED_EMAIL = "ahmedmkh@gmail.com";
 const CURRENT_ENGINE_VERSION = 36;
-const DEFAULT_PIN = "8686";
 const PIN_HASH_KEY = "finance_pin_hash_v88";
 const STORAGE_KEY = "finance_tracker_V90_1_0";
 const LEGACY_KEYS = ["finance_tracker_V89_1_0", "finance_tracker_V88_2_0", "finance_tracker_V88_1_1", "finance_tracker_V88_1", "finance_tracker_V88_0", "finance_tracker_V87_8", "finance_tracker_V87_7", "finance_tracker_V87_6", "finance_tracker_V87_5", "finance_tracker_V87", "finance_tracker_V86_1_BANK", "finance_tracker_V86_BANK", "finance_tracker_V85_BANK", "finance_tracker_V84_BANK", "finance_tracker_V83_CLEAN", "finance_tracker_V82_SECURE"];
@@ -2412,17 +2411,7 @@ const savePinHash = async pin => {
 };
 const verifyPin = async pin => {
   const stored = getStoredPinHash();
-  if (!stored) {
-    if (pin === DEFAULT_PIN) {
-      try {
-        await savePinHash(pin);
-      } catch (e) {
-        console.warn("[daftari] save PIN hash failed:", e);
-      }
-      return true;
-    }
-    return false;
-  }
+  if (!stored) return false;
   if (!stored.startsWith("pbkdf2_")) return false;
   try {
     const current = await hashPin(pin);
@@ -8210,17 +8199,28 @@ const LoginScreen = ({
         setError("دخول غير مصرح");
         firebase.auth().signOut();
       }
-    }).catch(err => setError(err.message || "خطأ في تسجيل الدخول")).finally(() => setIsLoading(false));
+    }).catch(err => {
+      const c = err && err.code;
+      if (c === "auth/popup-blocked" || c === "auth/operation-not-supported-in-this-environment" || c === "auth/web-storage-unsupported") {
+        firebase.auth().signInWithRedirect(provider).catch(e2 => setError(e2 && e2.message || "خطأ في تسجيل الدخول"));
+        return;
+      }
+      if (c === "auth/popup-closed-by-user" || c === "auth/cancelled-popup-request") return;
+      setError(err.message || "خطأ في تسجيل الدخول");
+    }).finally(() => setIsLoading(false));
   };
   return React.createElement("div", {
-    className: "min-h-screen flex items-center justify-center p-6",
+    className: "flex items-center justify-center p-5 sm:p-8",
     style: {
-      background: "linear-gradient(135deg, #050A14 0%, #0A1628 40%, #1E2B4A 100%)"
+      minHeight: "100dvh",
+      background: "linear-gradient(135deg, #050A14 0%, #0A1628 40%, #1E2B4A 100%)",
+      paddingTop: "max(1.25rem, env(safe-area-inset-top))",
+      paddingBottom: "max(1.25rem, env(safe-area-inset-bottom))"
     }
   }, React.createElement("div", {
-    className: "w-full max-w-sm"
+    className: "w-full max-w-sm sm:max-w-md sm:rounded-3xl sm:p-10 sm:border sm:border-white/10 sm:bg-white/[0.04] sm:backdrop-blur-xl sm:shadow-2xl"
   }, React.createElement("div", {
-    className: "flex flex-col items-center mb-10"
+    className: "flex flex-col items-center mb-8 sm:mb-10"
   }, React.createElement("div", {
     className: "w-24 h-24 rounded-3xl flex items-center justify-center mb-6 shadow-2xl",
     style: {
@@ -8243,7 +8243,9 @@ const LoginScreen = ({
   }), " ", error), React.createElement("button", {
     onClick: handleGoogleLogin,
     disabled: isLoading,
-    className: "w-full bg-white text-slate-900 py-4 px-6 rounded-2xl font-black text-sm flex items-center justify-center gap-3 hover:bg-slate-100 active:scale-[0.98] shadow-xl disabled:opacity-50 transition-all"
+    autoFocus: true,
+    "aria-label": "الدخول بحساب Google",
+    className: "w-full bg-white text-slate-900 focus:outline-none focus-visible:ring-4 focus-visible:ring-indigo-400/60 py-4 px-6 rounded-2xl font-black text-sm flex items-center justify-center gap-3 hover:bg-slate-100 active:scale-[0.98] shadow-xl disabled:opacity-50 transition-all"
   }, isLoading ? React.createElement(React.Fragment, null, React.createElement("div", {
     className: "w-5 h-5 border-2 border-slate-900 border-t-transparent rounded-full animate-spin"
   }), "جاري الدخول...") : React.createElement(React.Fragment, null, React.createElement("img", {
@@ -8269,6 +8271,26 @@ const PinLockScreen = ({
   const pressTimerRef = useRef(null);
   const clearTimerRef = useRef(null);
   const navTimerRef = useRef(null);
+  const [setupMode] = useState(() => !getStoredPinHash());
+  const [firstPin, setFirstPin] = useState("");
+  const [setupErr, setSetupErr] = useState("");
+  const [lockUntil, setLockUntil] = useState(() => {
+    try {
+      return Number(JSON.parse(localStorage.getItem("daftari_pin_fail_v1") || "{}").until) || 0;
+    } catch (e) {
+      return 0;
+    }
+  });
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    if (lockUntil <= Date.now()) return;
+    const t = setInterval(() => {
+      setTick(x => x + 1);
+      if (Date.now() >= lockUntil) clearInterval(t);
+    }, 1000);
+    return () => clearInterval(t);
+  }, [lockUntil]);
+  const lockLeft = Math.max(0, Math.ceil((lockUntil - Date.now()) / 1000));
   const [bioOn] = useState(() => BIO.enabled());
   const [bioBusy, setBioBusy] = useState(false);
   const [bioMsg, setBioMsg] = useState("");
@@ -8293,6 +8315,7 @@ const PinLockScreen = ({
   }, []);
   const handleDigit = useCallback(d => {
     if (pin.length >= 4 || success) return;
+    if (lockUntil > Date.now()) return;
     const next = (pin + d).slice(0, 4);
     setPin(next);
     setLastPressed(d);
@@ -8302,8 +8325,38 @@ const PinLockScreen = ({
     if (next.length === 4) {
       if (navTimerRef.current) clearTimeout(navTimerRef.current);
       navTimerRef.current = setTimeout(async () => {
+        if (setupMode) {
+          if (!firstPin) {
+            setFirstPin(next);
+            setPin("");
+            setSetupErr("");
+            return;
+          }
+          if (firstPin !== next) {
+            setError(true);
+            setSetupErr("الرمزين مش متطابقين، ابدأ من الأول");
+            if (clearTimerRef.current) clearTimeout(clearTimerRef.current);
+            clearTimerRef.current = setTimeout(() => {
+              setPin("");
+              setFirstPin("");
+              setError(false);
+            }, 900);
+            return;
+          }
+          try {
+            await savePinHash(next);
+          } catch (e) {
+            setSetupErr("ماقدرناش نحفظ الرمز");
+            setPin("");
+            setFirstPin("");
+            return;
+          }
+        }
         const ok = await verifyPin(next);
         if (ok) {
+          try {
+            localStorage.removeItem("daftari_pin_fail_v1");
+          } catch (e) {}
           setSuccess(true);
           if (navigator.vibrate) navigator.vibrate([10, 30, 10]);
           try {
@@ -8317,6 +8370,19 @@ const PinLockScreen = ({
           setError(true);
           if (navigator.vibrate) navigator.vibrate([40, 40, 40]);
           setAttempts(a => a + 1);
+          try {
+            const f = JSON.parse(localStorage.getItem("daftari_pin_fail_v1") || "{}");
+            const n = (Number(f.n) || 0) + 1;
+            let until = 0;
+            if (n % 5 === 0) {
+              until = Date.now() + Math.min(900, 30 * Math.pow(2, Math.floor(n / 5) - 1)) * 1000;
+              setLockUntil(until);
+            }
+            localStorage.setItem("daftari_pin_fail_v1", JSON.stringify({
+              n,
+              until
+            }));
+          } catch (e) {}
           if (clearTimerRef.current) clearTimeout(clearTimerRef.current);
           clearTimerRef.current = setTimeout(() => {
             setPin("");
@@ -8325,7 +8391,7 @@ const PinLockScreen = ({
         }
       }, 150);
     }
-  }, [pin, success, onSuccess]);
+  }, [pin, success, onSuccess, lockUntil, setupMode, firstPin]);
   const handleDelete = useCallback(() => {
     if (!success) setPin(p => p.slice(0, -1));
   }, [success]);
@@ -8339,14 +8405,16 @@ const PinLockScreen = ({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [handleDigit, handleDelete, success]);
   return React.createElement("div", {
-    className: "fixed inset-0 z-[9999] flex flex-col items-center justify-center p-4 overflow-y-auto",
+    className: "fixed inset-0 z-[9999] flex flex-col items-center p-4 overflow-y-auto",
     style: {
-      background: "radial-gradient(circle at 50% 0%, #1E2B4A 0%, #0A1628 50%, #050A14 100%)"
+      background: "radial-gradient(circle at 50% 0%, #1E2B4A 0%, #0A1628 50%, #050A14 100%)",
+      paddingTop: "max(1rem, env(safe-area-inset-top))",
+      paddingBottom: "max(1rem, env(safe-area-inset-bottom))"
     }
   }, React.createElement("div", {
     className: "absolute top-0 left-1/2 -translate-x-1/2 w-full max-w-lg h-64 bg-[#635BFF] opacity-[0.08] blur-[100px] rounded-full pointer-events-none"
   }), React.createElement("div", {
-    className: `relative w-full max-w-[320px] flex flex-col items-center ${error ? "animate-shake" : ""}`
+    className: `relative w-full max-w-[320px] sm:max-w-[360px] my-auto flex flex-col items-center ${error ? "animate-shake" : ""}`
   }, React.createElement("div", {
     className: "flex flex-col items-center mb-6 sm:mb-8"
   }, React.createElement("div", {
@@ -8362,9 +8430,9 @@ const PinLockScreen = ({
     className: "text-white drop-shadow-lg"
   })), React.createElement("h1", {
     className: "text-xl sm:text-2xl font-black text-white mb-1 tracking-tight"
-  }, success ? "مرحباً بك" : error ? "رمز غير صحيح" : "أهلاً بعودتك"), React.createElement("p", {
+  }, success ? "مرحباً بك" : error ? setupMode ? "الرمزين مش متطابقين" : "رمز غير صحيح" : setupMode ? firstPin ? "اكتب الرمز تاني للتأكيد" : "اختار رمز دخول جديد" : "أهلاً بعودتك"), React.createElement("p", {
     className: "text-xs sm:text-sm font-medium text-slate-400"
-  }, success ? "جارٍ فتح التطبيق..." : error ? `محاولة خاطئة (${attempts})` : "أدخل رمز الدخول للمتابعة")), React.createElement("div", {
+  }, success ? "جارٍ فتح التطبيق..." : lockLeft > 0 ? `استنى ${lockLeft} ثانية قبل المحاولة الجاية` : setupErr ? setupErr : error ? `محاولة خاطئة (${attempts})` : setupMode ? "٤ أرقام، هتحتاجه لو البصمة ماشتغلتش" : "أدخل رمز الدخول للمتابعة")), React.createElement("div", {
     className: "flex justify-center gap-3 mb-6 sm:mb-8 h-5"
   }, [0, 1, 2, 3].map(i => React.createElement("div", {
     key: i,
@@ -8374,30 +8442,60 @@ const PinLockScreen = ({
     inputMode: "numeric",
     maxLength: 4,
     autoComplete: "off",
-    placeholder: "الرمز",
+    "aria-label": "رمز الدخول",
+    tabIndex: -1,
+    ref: el => {
+      if (el && !el.__f && window.matchMedia && window.matchMedia("(hover: hover) and (pointer: fine)").matches) {
+        el.__f = 1;
+        el.focus({
+          preventScroll: true
+        });
+      }
+    },
     onChange: e => {
       const v = e.target.value.replace(/\D/g, "");
       e.target.value = "";
       if (v) handleDigit(v);
     },
-    className: "w-full mb-4 p-3 rounded-xl text-center text-white bg-white/10 border border-white/20"
+    onKeyDown: e => {
+      if (e.key === "Backspace") {
+        e.preventDefault();
+        handleDelete();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        setPin("");
+      }
+    },
+    className: "sr-only"
   }), React.createElement("div", {
     className: "grid grid-cols-3 gap-3 w-full mb-6"
   }, ["1", "2", "3", "4", "5", "6", "7", "8", "9"].map(d => React.createElement("button", {
     key: d,
     type: "button",
     onClick: () => handleDigit(d),
-    className: `aspect-square rounded-[1.2rem] font-black text-xl sm:text-2xl transition-all duration-200 active:scale-90 select-none backdrop-blur-md ${lastPressed === d ? "bg-[#635BFF] text-white shadow-[0_0_20px_rgba(99,91,255,0.6)] scale-95 border-transparent" : "bg-white/[0.03] border border-white/[0.08] text-white hover:bg-white/[0.08] hover:border-white/[0.15] shadow-lg"}`
+    style: {
+      height: "clamp(52px, 9dvh, 72px)"
+    },
+    className: `rounded-[1.2rem] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#8B84FF] font-black text-xl sm:text-2xl transition-all duration-200 active:scale-90 select-none backdrop-blur-md ${lastPressed === d ? "bg-[#635BFF] text-white shadow-[0_0_20px_rgba(99,91,255,0.6)] scale-95 border-transparent" : "bg-white/[0.03] border border-white/[0.08] text-white hover:bg-white/[0.08] hover:border-white/[0.15] shadow-lg"}`
   }, d)), React.createElement("div", {
-    className: "aspect-square"
+    style: {
+      height: "clamp(52px, 9dvh, 72px)"
+    }
   }), React.createElement("button", {
     type: "button",
     onClick: () => handleDigit("0"),
-    className: `aspect-square rounded-[1.2rem] font-black text-xl sm:text-2xl transition-all duration-200 active:scale-90 select-none backdrop-blur-md ${lastPressed === "0" ? "bg-[#635BFF] text-white shadow-[0_0_20px_rgba(99,91,255,0.6)] scale-95 border-transparent" : "bg-white/[0.03] border border-white/[0.08] text-white hover:bg-white/[0.08] hover:border-white/[0.15] shadow-lg"}`
+    style: {
+      height: "clamp(52px, 9dvh, 72px)"
+    },
+    className: `rounded-[1.2rem] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#8B84FF] font-black text-xl sm:text-2xl transition-all duration-200 active:scale-90 select-none backdrop-blur-md ${lastPressed === "0" ? "bg-[#635BFF] text-white shadow-[0_0_20px_rgba(99,91,255,0.6)] scale-95 border-transparent" : "bg-white/[0.03] border border-white/[0.08] text-white hover:bg-white/[0.08] hover:border-white/[0.15] shadow-lg"}`
   }, "0"), React.createElement("button", {
     type: "button",
     onClick: handleDelete,
-    className: "aspect-square rounded-[1.2rem] flex items-center justify-center transition-all active:scale-90 bg-white/[0.02] hover:bg-red-500/10 hover:text-red-400 text-slate-400 border border-transparent hover:border-red-500/20"
+    "aria-label": "مسح",
+    style: {
+      height: "clamp(52px, 9dvh, 72px)"
+    },
+    className: "rounded-[1.2rem] flex items-center justify-center transition-all active:scale-90 bg-white/[0.02] hover:bg-red-500/10 hover:text-red-400 text-slate-400 border border-transparent hover:border-red-500/20"
   }, React.createElement(Delete, {
     size: 20
   }))), bioOn && React.createElement("button", {
@@ -23834,7 +23932,7 @@ function App() {
         hiddenAt = Date.now();
         return;
       }
-      if (hiddenAt && BIO.enabled() && Date.now() - hiddenAt > 60000) {
+      if (hiddenAt && BIO.enabled() && Date.now() - hiddenAt > 300000) {
         sessionStorage.removeItem(PIN_SESSION_KEY);
         setPinVerified(false);
       }
@@ -24277,6 +24375,12 @@ function App() {
     }
   }, [isAuthenticated, isOnline, data, addNotification]);
   useEffect(() => {
+    try {
+      firebase.auth().setPersistence(firebase.auth.Auth.Persistence.LOCAL).catch(() => {});
+    } catch (e) {}
+    try {
+      firebase.auth().getRedirectResult().catch(() => {});
+    } catch (e) {}
     const unsub = firebase.auth().onAuthStateChanged(user => {
       setAuthLoading(false);
       setIsAuthenticated(!!(user && user.email === ALLOWED_EMAIL));
@@ -26039,6 +26143,36 @@ function App() {
         console.warn("[daftari] save PIN session failed:", e);
       }
       setPinVerified(true);
+      if (pin && !BIO.enabled() && !localStorage.getItem("daftari_bio_offer_v1")) {
+        BIO.supported().then(ok => {
+          if (!ok) return;
+          setTimeout(() => dispatch({
+            type: "SHOW_CONFIRM",
+            danger: false,
+            title: "فتح بالبصمة",
+            message: "تفعّل فتح التطبيق بالبصمة؟ الرمز يفضل بديل لو البصمة ماشتغلتش.",
+            onConfirm: async () => {
+              try {
+                localStorage.setItem("daftari_bio_offer_v1", "1");
+              } catch (e) {}
+              dispatch({
+                type: "HIDE_CONFIRM"
+              });
+              try {
+                await BIO.register("دفتري");
+              } catch (e) {}
+            },
+            onCancel: () => {
+              try {
+                localStorage.setItem("daftari_bio_offer_v1", "1");
+              } catch (e) {}
+              dispatch({
+                type: "HIDE_CONFIRM"
+              });
+            }
+          }), 900);
+        });
+      }
     },
     onLogout: () => {
       firebase.auth().signOut();
