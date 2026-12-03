@@ -1238,6 +1238,9 @@ const HANY_TAB_METHOD = "hany_tab";
 const HANY_TAB_CATEGORY = "مشتريات محل هاني";
 const HANY_SETTLE_CATEGORY = "سداد دفتر هاني";
 const HANY_REFUND_EFFECT = "refund";
+const OMDA_PERSON = "العمدة";
+const OMDA_LOAN_CATEGORY = "سلفة شخصية العمدة";
+const OMDA_SETTLE_CATEGORY = "سداد العمدة";
 const CATALOG = [{
   id: "inc_salary",
   label: "راتب شهري",
@@ -1318,6 +1321,14 @@ const CATALOG = [{
   group: "العهد والتحويلات",
   color: "#0D9488",
   aliases: ["استرداد شركة", "رد مصاريف الشركة"]
+}, {
+  id: "inc_omda_settle",
+  label: "سداد العمدة",
+  type: "income",
+  kind: "financial",
+  group: "العهد والتحويلات",
+  color: "#059669",
+  aliases: ["سداد سلفة العمدة"]
 }, {
   id: "inc_wallet_topup",
   label: "شحن محفظة",
@@ -1626,6 +1637,14 @@ const CATALOG = [{
   group: "للغير",
   color: "#7C3AED"
 }, {
+  id: "exp_omda_loan",
+  label: "سلفة شخصية العمدة",
+  type: "expense",
+  kind: "operational",
+  group: "للغير",
+  color: "#0EA5E9",
+  aliases: ["مستحقات العمدة", "مشتريات العمدة", "سلفة العمدة"]
+}, {
   id: "exp_custody_inv",
   label: "فواتير عهدة",
   type: "expense",
@@ -1684,6 +1703,19 @@ const normalizeCategory = cat => CATEGORY_ALIAS_MAP[cat] || cat;
 const isHanyShopCategory = cat => normalizeCategory(cat) === HANY_TAB_CATEGORY;
 const isHanySettleCategory = cat => normalizeCategory(cat) === HANY_SETTLE_CATEGORY;
 const isHanyRefund = t => t && t.hanyEffect === HANY_REFUND_EFFECT && isHanyShopCategory(t.category);
+const isOmdaLoanCategory = cat => normalizeCategory(cat) === OMDA_LOAN_CATEGORY;
+const isOmdaSettleCategory = cat => normalizeCategory(cat) === OMDA_SETTLE_CATEGORY;
+const isOmdaSettleTx = t => !!t && (isOmdaSettleCategory(t.category) || t.person === OMDA_PERSON && t.type === "income");
+const isOmdaTx = t => !!t && (isOmdaLoanCategory(t.category) || isOmdaSettleCategory(t.category) || t.person === OMDA_PERSON);
+const stampOmdaPerson = t => {
+  if (!t) return t;
+  if (!isOmdaLoanCategory(t.category) && !isOmdaSettleCategory(t.category)) return t;
+  if (t.person === OMDA_PERSON) return t;
+  return {
+    ...t,
+    person: OMDA_PERSON
+  };
+};
 const isBankFee = tx => BANK_FEE_CATEGORIES.has(normalizeCategory(tx?.category));
 const isFinancial = cat => FINANCIAL_CATEGORIES.has(normalizeCategory(cat));
 const getCategoryMeta = cat => CATEGORY_META[normalizeCategory(cat)] || CATEGORY_META["أخرى"];
@@ -4167,6 +4199,48 @@ const computeReceivables = (data, afterDate) => {
   });
   return Object.values(rec);
 };
+const computeOmdaStatement = (data, person = OMDA_PERSON) => {
+  const all = (data?.transactions || []).filter(t => {
+    if (!t || t.status === "void" || t.source === "void" || isCarryoverMarker(t)) return false;
+    return isOmdaTx(t);
+  });
+  const chrono = all.slice().sort((a, b) => String(a.date || "").localeCompare(String(b.date || "")));
+  let running = 0;
+  const rows = chrono.map(t => {
+    const amount = safeNumber(t.amount);
+    const isSettle = isOmdaSettleTx(t);
+    running += isSettle ? -amount : amount;
+    return {
+      tx: t,
+      amount,
+      isSettle,
+      balance: roundMoney(running)
+    };
+  });
+  const purchases = rows.filter(r => !r.isSettle);
+  const settlements = rows.filter(r => r.isSettle);
+  const totalPurchases = roundMoney(purchases.reduce((s, r) => s + r.amount, 0));
+  const totalSettlements = roundMoney(settlements.reduce((s, r) => s + r.amount, 0));
+  const pendingTotal = roundMoney(purchases.filter(r => r.tx.status !== "paid").reduce((s, r) => s + r.amount, 0));
+  return {
+    person,
+    rows,
+    purchases,
+    settlements,
+    totalPurchases,
+    totalSettlements,
+    pendingTotal,
+    balance: roundMoney(totalPurchases - totalSettlements),
+    count: purchases.length,
+    lastDate: rows.length ? rows[rows.length - 1].tx.date : ""
+  };
+};
+const omdaMerchantLabel = t => {
+  const raw = String(t?.description || "");
+  const clean = raw.replace(/\s*العمدة\s*/g, " ").replace(/^مشتريات:\s*/, "").trim();
+  if (clean) return clean;
+  return isOmdaSettleTx(t) ? "سداد" : "بدون وصف";
+};
 const computeProjection = (data, targetISO) => {
   const target = parseISODate(targetISO);
   if (!target) return null;
@@ -6214,6 +6288,79 @@ const generateHanyLedgerReport = (data, options = {}) => {
         `;
   const watermark = includeWatermark ? '<div class="report-watermark">دفتر هاني</div>' : "";
   return wrapReportHtml(`<div style="position:relative">${watermark}${content}</div>`, reportTitle);
+};
+const OMDA_EN_METHOD = {
+  cib_card: "CIB Titanium ••••1016",
+  cib_swype: "CIB SWYPE ••••6015",
+  aaib_card: "AAIB Signature ••••3391",
+  adib_card: "ADIB Tainum ••••9982",
+  cib_savings: "CIB Savings •1809",
+  aaib_savings: "AAIB Savings •2106",
+  cash: "Cash",
+  fawry: "Fawry wallet",
+  etisalat: "Etisalat wallet",
+  hany_tab: "Hani ledger"
+};
+const omdaEnMethod = m => OMDA_EN_METHOD[m] || (m ? String(m) : "—");
+const omdaEnStatus = t => t?.status === "paid" ? "Approved" : "Pending";
+const generateOmdaStatement = data => {
+  const st = computeOmdaStatement(data);
+  const title = `كشف سلفة شخصية — ${OMDA_PERSON} · Personal Loan Statement`;
+  const rowHtml = st.rows.map(r => {
+    const t = r.tx;
+    const merchant = omdaMerchantLabel(t);
+    return `
+          <tr>
+            <td class="col-date">${escapeHtml(t.date || "")}<div class="desc-sub">${escapeHtml(formatArabicDate(t.date))}</div></td>
+            <td class="col-desc">
+              <div class="desc-main">${escapeHtml(merchant)}</div>
+              <div class="desc-sub">${escapeHtml(t.description || "")}</div>
+              <div class="desc-sub mono" dir="ltr" style="text-align:right">${r.isSettle ? "Settlement received" : "Purchase"} · ${escapeHtml(omdaEnMethod(t.method))} · ${escapeHtml(omdaEnStatus(t))}</div>
+            </td>
+            <td class="col-balance">${escapeHtml(getMethodLabel(t.method))}</td>
+            <td style="text-align:center;font-weight:800;color:${t.status === "paid" ? "#059669" : "#D97706"}">${t.status === "paid" ? "معتمدة" : "معلقة"}<div class="desc-sub mono" dir="ltr">${escapeHtml(omdaEnStatus(t))}</div></td>
+            <td class="col-amount debit" dir="ltr">${r.isSettle ? "—" : fmt(r.amount)}</td>
+            <td class="col-amount credit" dir="ltr">${r.isSettle ? fmt(r.amount) : "—"}</td>
+            <td class="col-balance" dir="ltr" style="font-weight:900;color:#0A1628">${fmt(r.balance)}</td>
+          </tr>`;
+  }).join("");
+  const content = `
+          ${buildReportHeader(title, {
+    badge: "سلفة شخصية · Personal loan"
+  })}
+          <div class="report-hero-strip">
+            <div class="hero-cell opening"><div class="hero-label">📊 الرصيد المستحق · Balance due</div><div class="hero-value">${fmt(st.balance)} ج.م</div></div>
+            <div class="hero-cell purchases"><div class="hero-label">🛒 إجمالي المشتريات · Purchases</div><div class="hero-value">${fmt(st.totalPurchases)} ج.م</div></div>
+            <div class="hero-cell settlements"><div class="hero-label">💵 إجمالي السدادات · Settlements</div><div class="hero-value">${fmt(st.totalSettlements)} ج.م</div></div>
+          </div>
+          <div class="report-kpi-grid">
+            <div class="report-kpi accent"><div class="kpi-label">عدد المعاملات · Transactions</div><div class="kpi-value">${st.rows.length}</div></div>
+            <div class="report-kpi warning"><div class="kpi-label">معلّق · Pending</div><div class="kpi-value">${fmt(st.pendingTotal)}</div></div>
+            <div class="report-kpi info"><div class="kpi-label">آخر معاملة · Last entry</div><div class="kpi-value" style="font-size:11px">${escapeHtml(st.lastDate || "—")}</div></div>
+            <div class="report-kpi success"><div class="kpi-label">الطرف · Counterparty</div><div class="kpi-value" style="font-size:11px">${escapeHtml(OMDA_PERSON)} · Al-Omda</div></div>
+          </div>
+          <div class="report-section-title"><span>📄 سجل المعاملات التفصيلي · Detailed transactions</span><span class="section-sub">${st.rows.length} بند · entries</span></div>
+          <table class="report-table">
+            <thead><tr>
+              <th style="width:70px">التاريخ<div class="desc-sub" style="color:#CBD5E1">Date</div></th>
+              <th>البيان<div class="desc-sub" style="color:#CBD5E1">Description</div></th>
+              <th style="width:110px">الكارت / الحساب<div class="desc-sub" style="color:#CBD5E1">Card / Account</div></th>
+              <th style="width:70px;text-align:center">الحالة<div class="desc-sub" style="color:#CBD5E1">Status</div></th>
+              <th style="width:80px">مدين<div class="desc-sub" style="color:#CBD5E1">Debit</div></th>
+              <th style="width:80px">دائن<div class="desc-sub" style="color:#CBD5E1">Credit</div></th>
+              <th style="width:85px">الرصيد<div class="desc-sub" style="color:#CBD5E1">Balance</div></th>
+            </tr></thead>
+            <tbody>${rowHtml}</tbody>
+          </table>
+          <div class="report-totals-box">
+            <div class="report-totals-row"><span class="total-label">🛒 إجمالي المشتريات · Total purchases</span><span class="total-value debit"><span dir="ltr">+${fmt(st.totalPurchases)}</span> ج.م</span></div>
+            <div class="report-totals-row"><span class="total-label">💵 إجمالي السدادات · Total settlements</span><span class="total-value credit"><span dir="ltr">${st.totalSettlements > 0 ? "−" + fmt(st.totalSettlements) : fmt(0)}</span> ج.م</span></div>
+            <div class="report-totals-row"><span class="total-label">⏳ منها معلّق · Of which pending</span><span class="total-value" style="color:#D97706"><span dir="ltr">${fmt(st.pendingTotal)}</span> ج.م</span></div>
+            <div class="report-totals-row final"><span class="total-label">📊 الرصيد المستحق · Balance due</span><span class="total-value"><span dir="ltr">${fmt(st.balance)}</span> ج.م</span></div>
+          </div>
+          ${buildReportFooter(`كشف سلفة شخصية — ${OMDA_PERSON} · Personal loan statement — Al-Omda`)}
+        `;
+  return wrapReportHtml(`<div style="position:relative"><div class="report-watermark">العمدة</div>${content}</div>`, title);
 };
 const generateTransactionsReport = (data, options = {}) => {
   const {
@@ -12595,11 +12742,85 @@ const ProjectionCard = memo(({
   }, "اختار تاريخ.")));
 });
 const ReceivablesCard = memo(({
-  data
+  data,
+  dispatch,
+  addNotification
 }) => {
+  const [tab, setTab] = useState("inst");
+  const [settleOpen, setSettleOpen] = useState(false);
+  const [settleAmount, setSettleAmount] = useState("");
+  const [settleMethod, setSettleMethod] = useState("cib_savings");
+  const [settleDate, setSettleDate] = useState(getLocalISODate());
   const list = useMemo(() => computeReceivables(data, endOfToday()), [data]);
-  const total = list.reduce((s, r) => s + r.amount, 0);
-  if (!list.length) return null;
+  const omda = useMemo(() => computeOmdaStatement(data), [data]);
+  const instTotal = list.reduce((s, r) => s + r.amount, 0);
+  const hasOmda = omda.rows.length > 0;
+  if (!list.length && !hasOmda) return null;
+  const grandTotal = instTotal + omda.balance;
+  const activeTab = list.length === 0 ? "omda" : hasOmda ? tab : "inst";
+  const openSettle = () => {
+    setSettleAmount(omda.balance > 0 ? String(omda.balance) : "");
+    setSettleMethod("cib_savings");
+    setSettleDate(getLocalISODate());
+    setSettleOpen(true);
+  };
+  const doSettle = () => {
+    const amt = roundMoney(parseNumberInput(settleAmount) || 0);
+    if (!amt || amt <= 0) {
+      addNotification({
+        type: "error",
+        title: "أدخل مبلغ صالح"
+      });
+      return;
+    }
+    const d = parseISODate(settleDate) || new Date();
+    const y = d.getFullYear();
+    const m = ALL_MONTHS[d.getMonth()];
+    if (isMonthClosed(data, y, m)) {
+      addNotification({
+        type: "error",
+        title: `شهر ${m} ${y} مغلق`
+      });
+      return;
+    }
+    const newTx = {
+      id: getSafeId(),
+      type: "income",
+      subType: "deposit",
+      kind: KIND.FINANCIAL,
+      category: OMDA_SETTLE_CATEGORY,
+      person: OMDA_PERSON,
+      amount: amt,
+      description: `سداد من ${OMDA_PERSON} — سلفة شخصية`,
+      method: settleMethod,
+      date: getLocalISODate(d),
+      month: m,
+      year: y,
+      monthIndex: d.getMonth(),
+      status: "paid",
+      source: "omda-settle",
+      affectsCash: true,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString()
+    };
+    dispatch({
+      type: "UPDATE_TRANSACTIONS",
+      payload: sortTransactions([newTx, ...(data.transactions || [])])
+    });
+    addNotification({
+      type: "success",
+      title: "تم تسجيل السداد",
+      message: `${fmt(amt)} ج.م — ${getMethodLabel(settleMethod)}`,
+      duration: 5000
+    });
+    setSettleOpen(false);
+    setSettleAmount("");
+  };
+  const printStatement = () => {
+    openPrintWindow(generateOmdaStatement(data), `كشف سلفة شخصية — ${OMDA_PERSON}`, {
+      autoPrint: true
+    });
+  };
   return React.createElement("div", {
     className: "card py-3"
   }, React.createElement("div", {
@@ -12608,7 +12829,29 @@ const ReceivablesCard = memo(({
     className: "text-xs font-black"
   }, "⬅️ مستحقات لدى الغير"), React.createElement("span", {
     className: "text-xs font-black money tabular text-emerald-600"
-  }, fmt(total), " ج.م")), list.map(r => React.createElement("div", {
+  }, fmt(grandTotal), " ج.م")), list.length > 0 && hasOmda && React.createElement("div", {
+    className: "flex gap-1.5 mb-2"
+  }, React.createElement("button", {
+    onClick: () => setTab("inst"),
+    className: "flex-1 rounded-full text-[10px] font-black py-1.5",
+    style: activeTab === "inst" ? {
+      background: "var(--accent-soft)",
+      color: "var(--accent-dark)"
+    } : {
+      background: "var(--bg-muted)",
+      color: "var(--text-secondary)"
+    }
+  }, "أقساط · ", fmt(instTotal)), React.createElement("button", {
+    onClick: () => setTab("omda"),
+    className: "flex-1 rounded-full text-[10px] font-black py-1.5",
+    style: activeTab === "omda" ? {
+      background: "var(--accent-soft)",
+      color: "var(--accent-dark)"
+    } : {
+      background: "var(--bg-muted)",
+      color: "var(--text-secondary)"
+    }
+  }, OMDA_PERSON, " · ", fmt(omda.balance))), activeTab === "inst" && list.map(r => React.createElement("div", {
     key: r.id,
     className: "flex items-center justify-between py-1.5",
     style: {
@@ -12625,7 +12868,142 @@ const ReceivablesCard = memo(({
     }
   }, "باقي ", r.count, " قسط × ", fmt(r.monthly), " • آخر قسط ", r.last)), React.createElement("span", {
     className: "text-xs font-black money tabular text-emerald-600"
-  }, fmt(r.amount)))));
+  }, fmt(r.amount)))), activeTab === "omda" && React.createElement(React.Fragment, null, React.createElement("div", {
+    className: "flex items-center gap-2 mb-1.5 rounded-xl px-2.5 py-2",
+    style: {
+      background: "var(--bg-card-alt)",
+      border: "1px solid var(--border-subtle)"
+    }
+  }, React.createElement("div", {
+    className: "w-7 h-7 rounded-full flex items-center justify-center text-[12px] font-black flex-shrink-0",
+    style: {
+      background: "var(--accent-soft)",
+      color: "var(--accent-dark)"
+    }
+  }, "ع"), React.createElement("div", {
+    className: "flex-1 min-w-0"
+  }, React.createElement("p", {
+    className: "text-[11px] font-black"
+  }, OMDA_PERSON), React.createElement("p", {
+    className: "text-[10px] truncate",
+    style: {
+      color: "var(--text-muted)"
+    }
+  }, "كل معاملة عليها اسمه — أي كارت أو حساب")), omda.pendingTotal > 0 && React.createElement("span", {
+    className: "text-[9.5px] font-black px-2 py-0.5 rounded-full flex-shrink-0",
+    style: {
+      background: "var(--warning-soft)",
+      color: "var(--warning)"
+    }
+  }, "معلّق ", fmt(omda.pendingTotal))), omda.rows.slice().reverse().map(r => React.createElement("div", {
+    key: r.tx.id,
+    className: "flex items-center justify-between py-2",
+    style: {
+      borderTop: "1px solid var(--border)"
+    }
+  }, React.createElement("div", {
+    className: "min-w-0"
+  }, React.createElement("p", {
+    className: "text-[11px] font-bold truncate"
+  }, omdaMerchantLabel(r.tx)), React.createElement("p", {
+    className: "text-[10px] truncate",
+    style: {
+      color: "var(--text-muted)"
+    }
+  }, formatArabicDate(r.tx.date), " • ", getMethodLabel(r.tx.method), r.tx.status !== "paid" ? " · معلقة" : "")), React.createElement("div", {
+    className: "flex items-center gap-1.5 flex-shrink-0"
+  }, r.isSettle && React.createElement("span", {
+    className: "text-[9.5px] font-black px-2 py-0.5 rounded-full",
+    style: {
+      background: "var(--success-soft)",
+      color: "var(--success)"
+    }
+  }, "سداد"), React.createElement("span", {
+    className: "text-xs font-black money tabular",
+    style: {
+      color: r.isSettle ? "var(--success)" : "var(--text-primary)"
+    }
+  }, r.isSettle ? "−" : "+", fmt(r.amount))))), React.createElement("div", {
+    className: "flex items-center justify-between mt-2 pt-2",
+    style: {
+      borderTop: "1px dashed var(--border-strong)"
+    }
+  }, React.createElement("div", {
+    className: "min-w-0"
+  }, React.createElement("p", {
+    className: "text-[10px]",
+    style: {
+      color: "var(--text-muted)"
+    }
+  }, "الإجمالي اللي على ", OMDA_PERSON), React.createElement("p", {
+    className: "text-sm font-black money tabular text-emerald-600"
+  }, fmt(omda.balance), " ج.م")), React.createElement("div", {
+    className: "flex items-center gap-1.5 flex-shrink-0"
+  }, React.createElement("button", {
+    onClick: printStatement,
+    className: "rounded-full px-3 py-1.5 text-[10px] font-black",
+    style: {
+      background: "var(--bg-muted)",
+      color: "var(--text-secondary)"
+    }
+  }, "🖨️ كشف"), React.createElement("button", {
+    onClick: openSettle,
+    className: "rounded-full px-3 py-1.5 text-[10px] font-black text-white",
+    style: {
+      background: "var(--accent)"
+    }
+  }, "تسجيل سداد")))), React.createElement(Modal, {
+    isOpen: settleOpen,
+    onClose: () => setSettleOpen(false),
+    title: `سداد من ${OMDA_PERSON}`,
+    icon: "💵",
+    size: "md"
+  }, React.createElement("div", {
+    className: "space-y-3"
+  }, React.createElement("p", {
+    className: "text-[11px] leading-relaxed",
+    style: {
+      color: "var(--text-muted)"
+    }
+  }, "بيتسجل «سداد العمدة» كدخل على الحساب اللي تختاره، واللي عليه بيقل. الكارت ما بيتغيّرش."), React.createElement("div", null, React.createElement("label", {
+    className: "text-[11px] font-bold",
+    style: {
+      color: "var(--text-muted)"
+    }
+  }, "المبلغ"), React.createElement("input", {
+    className: "input-field text-lg font-black money tabular",
+    inputMode: "decimal",
+    value: settleAmount,
+    onChange: e => setSettleAmount(e.target.value)
+  })), React.createElement("div", null, React.createElement("label", {
+    className: "text-[11px] font-bold",
+    style: {
+      color: "var(--text-muted)"
+    }
+  }, "يدخل على"), React.createElement(PickerSelect, {
+    className: "input-field text-sm",
+    value: settleMethod,
+    onChange: e => setSettleMethod(e.target.value)
+  }, HANY_SETTLE_ALLOWED_METHODS.map(m => React.createElement("option", {
+    key: m,
+    value: m
+  }, getMethodLabel(m))))), React.createElement("div", null, React.createElement("label", {
+    className: "text-[11px] font-bold",
+    style: {
+      color: "var(--text-muted)"
+    }
+  }, "التاريخ"), React.createElement("input", {
+    type: "date",
+    className: "input-field text-sm",
+    value: settleDate,
+    onChange: e => setSettleDate(e.target.value)
+  })), React.createElement("button", {
+    onClick: doSettle,
+    className: "w-full py-2.5 rounded-xl text-sm font-black text-white",
+    style: {
+      background: "var(--accent)"
+    }
+  }, "تسجيل السداد"))));
 });
 const DashboardView = memo(({
   data,
@@ -12829,7 +13207,9 @@ const DashboardView = memo(({
   }, "هاني")), React.createElement("p", {
     className: "text-sm font-black text-orange-600 money tabular"
   }, formatAdaptive(hanyPayable)))), React.createElement(ReceivablesCard, {
-    data: data
+    data: data,
+    dispatch: dispatch,
+    addNotification: addNotification
   }), React.createElement(ProjectionCard, {
     data: data
   }), monthPendingCount > 0 && React.createElement("div", {
@@ -21443,7 +21823,8 @@ const SmsParserModal = memo(({
       type: parsed.type,
       subType: parsed.subType,
       kind: KIND.OPERATIONAL,
-      category: normalizeCategory(category),
+      category: /العمدة/.test(String(parsed.rawText || rawText || "")) ? OMDA_LOAN_CATEGORY : normalizeCategory(category),
+      person: /العمدة/.test(String(parsed.rawText || rawText || "")) ? OMDA_PERSON : undefined,
       amount: roundMoney(amt),
       description: parsed.description || "SMS import",
       method,
@@ -22971,7 +23352,7 @@ function dataReducer(state, action) {
     case "UPDATE_TRANSACTIONS":
       {
         const oldTxs = state.data.transactions || [];
-        const newTxs = sortTransactions(action.payload || []);
+        const newTxs = sortTransactions(action.payload || []).map(stampOmdaPerson);
         try {
           _balanceCache.clear();
         } catch (e) {}
