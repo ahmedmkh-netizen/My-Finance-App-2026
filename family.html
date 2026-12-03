@@ -712,6 +712,7 @@ body.dark .item .star-btn{background:rgba(13,21,36,.85)}
 .feed-item.compact .feed-name{font-size:13.5px;flex-wrap:nowrap}
 .fc-sub{font-size:10.5px;color:var(--text-muted);font-weight:700;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .fc-st.paid{color:#34D399}.fc-st.pend{color:#FBBF24}
+.fc-more{text-align:center;padding:12px;font-size:13px;color:var(--accent,#8b93ff);cursor:pointer}
 .fc-stwrap{font-size:13px;flex-shrink:0}
 .fc-cur{font-size:10px;font-weight:700;opacity:.7}
 .feed-item.compact .feed-amount{font-size:14px}
@@ -1485,7 +1486,7 @@ button:focus-visible,a:focus-visible{outline:2px solid var(--accent);outline-off
       <div class="section-head">
         <div class="section-title">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8v4l3 3"/><circle cx="12" cy="12" r="9.5"/></svg>
-          أحدث العمليات
+          <span id="feedTitle">أحدث العمليات</span>
         </div>
         <button class="section-action" onclick="switchTab('history')">عرض الكل</button>
         <span class="badge" id="feedCount" style="display:none"></span>
@@ -3820,16 +3821,21 @@ function buildFeedItem(t,compact){
 }
 
 function renderFeed(){
-  var recentList = cachedTx.slice(0, 5);
+  var today=isoDate();
+  var todayList=cachedTx.filter(function(t){return t._isoDate===today;});
+  var showToday=todayList.length>0;
+  var recentList=showToday?todayList.slice(0,12):cachedTx.slice(0,5);
   var box=document.getElementById('feed');if(!box)return;
   var count=document.getElementById('feedCount');
+  var title=document.getElementById('feedTitle');
+  if(title)title.textContent=showToday?'عمليات النهاردة':'أحدث العمليات';
   if(!recentList.length){
     if(count)count.textContent='';
     box.innerHTML='<div class="empty"><span class="empty-emoji"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M9 6h12M9 12h12M9 18h12"/></svg></span>لا توجد عمليات مسجلة</div>';
     return;
   }
-  if(count)count.textContent=recentList.length+' عملية';
-  box.innerHTML=recentList.map(buildFeedItem).join('');
+  if(count)count.textContent=(showToday?todayList.length:recentList.length)+' عملية';
+  box.innerHTML=recentList.map(function(t){return buildFeedItem(t,true);}).join('')+(showToday&&todayList.length>12?'<div class="fc-more" onclick="switchTab(\'history\')">+ '+(todayList.length-12)+' عملية أخرى · عرض الكل</div>':'');
 }
 
 function renderQuickStats(){
