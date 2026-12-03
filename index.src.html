@@ -1548,8 +1548,14 @@
         function idx(id){for(var i=0;i<txs.length;i++){if(txs[i]&&txs[i].id===id)return i;}return -1;}
         function ridx(id){for(var i=0;i<reqs.length;i++){if(reqs[i]&&reqs[i].id===id)return i;}return -1;}
         var t=op&&op.type;
+        /* حماية: تطبيق العيلة يقدر يضيف/يعدل/يمسح بس عمليات العيلة وهاني، بحد أقصى للمبلغ، وأي إضافة بتدخل معلّقة */
+        var FAM_MAX=10000, HANY_CATS=['مسحوبات محل هاني','مشتريات بقالة هاني','مشتريات محل هاني'];
+        function famTarget(x){return !!x&&(x.source==='family-app'||HANY_CATS.indexOf(x.category)>=0);}
+        function okAmt(a){a=Number(a);return isFinite(a)&&a>0&&a<=FAM_MAX;}
         if(t==='add'){
           var tx=op.tx;
+          if(tx&&tx.id&&!(tx.source==='family-app'&&tx.type==='expense'&&okAmt(tx.amount)))tx=null;
+          else if(tx&&tx.status!=='pending')tx=Object.assign({},tx,{status:'pending'});
           if(!tx||!tx.id)res='bad';
           else if(tomb.indexOf(tx.id)>=0)res='tombstoned';
           else if(idx(tx.id)>=0)res='exists';
@@ -1557,8 +1563,11 @@
           else{txs.push(tx);res='added';}
         }else if(t==='undo'){
           var i1=idx(op.txId);
-          if(i1>=0){txs.splice(i1,1);res='undone';}
-          if(op.txId&&tomb.indexOf(op.txId)<0){tomb.push(op.txId);if(res==='noop')res='tombstoned';}
+          if(i1>=0&&!famTarget(txs[i1]))res='forbidden';
+          else{
+            if(i1>=0){txs.splice(i1,1);res='undone';}
+            if(op.txId&&tomb.indexOf(op.txId)<0){tomb.push(op.txId);if(res==='noop')res='tombstoned';}
+          }
         }else if(t==='delreq'){
           var rq=op.request;
           if(!rq||!rq.id)res='bad';
@@ -1579,6 +1588,7 @@
         }else if(t==='edit'){
           var k=idx(op.txId);
           if(k<0)res='missing';
+          else if(!famTarget(txs[k])||!okAmt(op.newAmount))res='forbidden';
           else if(txs[k].editedAt&&Number(txs[k].editedAt)>=Number(op.at))res='noop';
           else{
             var o=Object.assign({},txs[k]);
