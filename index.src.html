@@ -2223,6 +2223,7 @@ const DEFAULT_CARDS = [
 
       const CARD_LAST4_MAP = {
         1809: { method: "cib_savings", linkedCardId: null, bank: "CIB", kind: "account", label: "CIB توفير" },
+        8238: { method: "cib_savings", linkedCardId: null, bank: "CIB", kind: "account", label: "CIB توفير (8238)" },
         2106: { method: "aaib_savings", linkedCardId: null, bank: "AAIB", kind: "account", label: "AAIB توفير" },
         1016: { method: "cib_card", linkedCardId: 1, bank: "CIB", kind: "card", label: "Titanium" },
         9360: { method: "cib_card", linkedCardId: 1, bank: "CIB", kind: "subcard", label: "Titanium فرعية 9360" },
@@ -6022,6 +6023,91 @@ const getCycleRange = (card, cycleKey) => {
             result.linkedCardId = mapInfo.linkedCardId;
             result.cardLabel = mapInfo.label;
           }
+          return result;
+        }
+
+        /* ADIB: "Your Covered Card *9982 was credited by EGP1.00 from Amazon Verify, EGYPT on 23/11/26 at 15:59" */
+        m = text.match(
+          /Covered Card\s+\*(\d{4})\s+was credited by EGP\s*([\d,]+\.?\d*)\s+from\s+(.+?)\s+on\s+(\d{2}\/\d{2}\/\d{2})(?:\s+at\s+(\d{2}:\d{2}))?/i,
+        );
+        if (m) {
+          result.ok = true;
+          result.type = "income";
+          result.subType = "deposit";
+          result.last4 = m[1];
+          result.amount = parseFloat(m[2].replace(/,/g, ""));
+          result.merchant = m[3].trim();
+          result.description = `استرداد: ${result.merchant}`;
+          result.bank = "ADIB";
+          const [dd, mm, yy] = m[4].split("/");
+          result.date = `20${yy}-${mm}-${dd}`;
+          if (m[5]) result.time = m[5];
+          result.notes.push(`✅ ADIB: استرداد من ${result.merchant} — ${result.amount} ج.م (يتسجل كدخل على البطاقة)`);
+          const mapInfoC = CARD_LAST4_MAP[result.last4];
+          if (mapInfoC) { result.linkedCardId = mapInfoC.linkedCardId; result.cardLabel = mapInfoC.label; result.method = mapInfoC.method; }
+          return result;
+        }
+
+        /* CIB account: "Your account ending with ********8238 is debited with amount EGP 9,930.07DR On 02 DEC 2026 with transfer to another account." */
+        m = text.match(
+          /account ending with\s*\*+(\d{4})\s+is\s+(debited|credited)\s+with amount\s+EGP\s*([\d,]+\.?\d*)\s*(?:DR|CR)?\s*On\s+(\d{1,2})\s+([A-Za-z]{3})\s+(\d{4})\s*(.*)/i,
+        );
+        if (m) {
+          const MON = { JAN: "01", FEB: "02", MAR: "03", APR: "04", MAY: "05", JUN: "06", JUL: "07", AUG: "08", SEP: "09", OCT: "10", NOV: "11", DEC: "12" };
+          const mon = MON[m[5].toUpperCase()];
+          result.ok = !!mon;
+          result.last4 = m[1];
+          result.bank = "CIB";
+          const credited = /credited/i.test(m[2]);
+          result.type = credited ? "income" : "expense";
+          result.subType = credited ? "deposit" : "withdrawal";
+          result.amount = parseFloat(m[3].replace(/,/g, ""));
+          if (mon) result.date = `${m[6]}-${mon}-${String(m[4]).padStart(2, "0")}`;
+          const tail = /transfer/i.test(m[7]) ? "تحويل" : "حركة";
+          result.description = `${tail} ${credited ? "وارد على" : "من"} حساب CIB ••${result.last4}`;
+          result.notes.push(`✅ CIB حساب ••${result.last4}: ${credited ? "إيداع" : "خصم"} ${result.amount} ج.م`);
+          result.notes.push("ℹ️ الرسالة مفيهاش اسم المستلم/المرسل — اكتبه في الوصف لو عايز");
+          const mapInfoA = CARD_LAST4_MAP[result.last4];
+          if (mapInfoA) { result.cardLabel = mapInfoA.label; result.method = mapInfoA.method; }
+          return result;
+        }
+
+        /* AAIB debit card: "Your debit card **2106 was debited by EGP 1,125.00 at MAIN BRANCH   EGCAIRO   EG. Available balance is EGP 4,175.00." */
+        m = text.match(
+          /debit card\s*\*+(\d{4})\s+was debited by\s+EGP\s*([\d,]+\.?\d*)\s+at\s+(.+?)\.\s*Available balance is\s+EGP\s*([\d,]+\.?\d*)/i,
+        );
+        if (m) {
+          result.ok = true;
+          result.last4 = m[1];
+          result.bank = "AAIB";
+          result.amount = parseFloat(m[2].replace(/,/g, ""));
+          result.merchant = m[3].replace(/\s+/g, " ").trim();
+          result.description = `سحب/شراء: ${result.merchant}`;
+          result.availableBalance = parseFloat(m[4].replace(/,/g, ""));
+          result.notes.push("⚠️ الرسالة بدون تاريخ — اتحسب تاريخ النهاردة، راجعه");
+          result.notes.push(`✅ AAIB حساب ••${result.last4}: ${result.merchant} — ${result.amount} ج.م`);
+          const mapInfoD = CARD_LAST4_MAP[result.last4];
+          if (mapInfoD) { result.cardLabel = mapInfoD.label; result.method = mapInfoD.method; }
+          return result;
+        }
+
+        /* تحويل وارد IPN: "You have received a transfer reference #fe5ace21 with EGP 800 from ismail zakaria through IPN on 03/12/2026 at 16:02." */
+        m = text.match(
+          /received a transfer reference\s*#?(\w+)\s+with EGP\s*([\d,]+\.?\d*)\s+from\s+(.+?)\s+through\s+(\w+)\s+on\s+(\d{2}\/\d{2}\/\d{4})(?:\s+at\s+(\d{1,2}:\d{2}))?/i,
+        );
+        if (m) {
+          result.ok = true;
+          result.type = "income";
+          result.subType = "deposit";
+          result.ref = m[1];
+          result.amount = parseFloat(m[2].replace(/,/g, ""));
+          result.merchant = m[3].trim();
+          result.description = `تحويل وارد من ${result.merchant} (${m[4].toUpperCase()} ${m[1]})`;
+          const [dd, mm, yyyy] = m[5].split("/");
+          result.date = `${yyyy}-${mm}-${dd}`;
+          if (m[6]) result.time = m[6];
+          result.notes.push(`✅ تحويل وارد ${result.amount} ج.م من ${result.merchant}`);
+          result.notes.push("⚠️ الرسالة مش بتقول وصل أنهي حساب — اختار الحساب بنفسك");
           return result;
         }
 
@@ -15907,10 +15993,11 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
         const [method, setMethod] = useState("cash");
         const [manualAmount, setManualAmount] = useState("");
         const [manualDate, setManualDate] = useState("");
+        const [markPaid, setMarkPaid] = useState(true);
 
         useEffect(() => {
           if (!isOpen) {
-            setRawText(""); setParsed(null); setCategory(""); setMethod("cash"); setManualAmount(""); setManualDate("");
+            setRawText(""); setParsed(null); setCategory(""); setMethod("cash"); setManualAmount(""); setManualDate(""); setMarkPaid(true);
           }
         }, [isOpen]);
 
@@ -15936,13 +16023,20 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
           /* تنبيه تكرار: نفس المبلغ والتاريخ ونفس الكارت موجودة بالفعل */
           try {
             if (res.ok && res.amount > 0) {
-              const dup = (data.transactions || []).find((t) =>
-                t && Math.abs(safeNumber(t.amount) - res.amount) < 0.005 &&
-                t.date === res.date &&
-                ((res.last4 && String(t.cardLast4 || "") === String(res.last4)) ||
-                 (res.linkedCardId && t.linkedCardId === res.linkedCardId) ||
-                 (t.smsRawText && t.smsRawText === rawText)),
-              );
+              const dayMs = 86400000;
+              const dup = (data.transactions || []).find((t) => {
+                if (!t || t.source === "void" || Math.abs(safeNumber(t.amount) - res.amount) >= 0.005) return false;
+                if (res.ref && (t.smsRef === res.ref || String(t.description || "").includes(res.ref))) return true;
+                if (t.smsRawText && t.smsRawText === rawText) return true;
+                const dt = parseISODate(t.date), dr = parseISODate(res.date);
+                if (!dt || !dr) return false;
+                const near = Math.abs(dt.getTime() - dr.getTime()) <= dayMs;
+                const sameDay = t.date === res.date;
+                const sameCard = (res.last4 && String(t.cardLast4 || "") === String(res.last4)) ||
+                  (res.linkedCardId && t.linkedCardId === res.linkedCardId);
+                const sameAccount = res.method && t.method === res.method && res.type === t.type;
+                return (sameDay && sameCard) || (near && sameAccount);
+              });
               if (dup) {
                 res.duplicateOf = dup.id;
                 res.notes.unshift(`⚠️ عملية مشابهة موجودة بالفعل: "${dup.description || dup.category}" بنفس المبلغ والتاريخ. تأكد قبل الحفظ.`);
@@ -15953,6 +16047,8 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
           if (res.linkedCardId) {
             const card = data.cards?.find((c) => c.id === res.linkedCardId);
             if (card) setMethod(getCardMethod(card));
+          } else if (res.method) {
+            setMethod(res.method);
           }
           if (res.amount > 0) setManualAmount(String(res.amount));
           setManualDate(res.date || "");
@@ -15979,13 +16075,13 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
             kind: KIND.OPERATIONAL, category: normalizeCategory(category),
             amount: roundMoney(amt), description: parsed.description || "SMS import",
             method, date: manualDate || parsed.date, month, year, monthIndex: d.getMonth(),
-            status: "pending", source: "sms", smsRawText: parsed.rawText,
+            status: markPaid ? "paid" : "pending", source: "sms", smsRawText: parsed.rawText, smsRef: parsed.ref || undefined,
             smsBank: parsed.bank, linkedCardId: parsed.linkedCardId || undefined,
             cardLast4: parsed.last4 || undefined, time: parsed.time || undefined,
             createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
           };
           dispatch({ type: "UPDATE_TRANSACTIONS", payload: sortTransactions([newTx, ...(data.transactions || [])]) });
-          addNotification({ type: "success", title: "تم الحفظ كمعلق", message: "راجعها واعتمدها من صفحة الحركات", duration: 5000 });
+          addNotification({ type: "success", title: markPaid ? "تم الحفظ (معتمدة)" : "تم الحفظ كمعلق", message: markPaid ? "الرسالة هي تأكيد البنك، اتسجلت كمدفوعة" : "راجعها واعتمدها من صفحة الحركات", duration: 5000 });
           onClose();
         };
 
@@ -16005,7 +16101,8 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
                   value={rawText} onChange={(e) => setRawText(e.target.value)} dir="auto"
                 />
                 <p className="text-[10px] mt-1.5 leading-relaxed" style={{ color: "var(--text-muted)" }}>
-                  💡 يدعم: 1016 (Titanium) • 9360/9352/2014 (Titanium فرعية) • 3391/3557 (Signature) • 6015 (SWYPE) • 9982/1186 (Tainum ADIB) • 1809 (CIB) • 2106 (AAIB)
+                  💡 يدعم: 1016 (Titanium) • 9360/9352/2014 (Titanium فرعية) • 3391/3557 (Signature) • 6015 (SWYPE) • 9982/1186 (Tainum ADIB) • 1809/8238 (CIB) • 2106 (AAIB توفير)
+                  <br />يدعم كمان: تحويل وارد IPN، خصم/إيداع حساب CIB، سحب بطاقة AAIB، استرداد ADIB • 2106 (AAIB)
                   <br />🛡️ يرفض رسائل OTP تلقائياً
                 </p>
               </div>
@@ -16071,8 +16168,12 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
                       </PickerSelect>
                     </div>
                   </div>
+                  <label className="flex items-center gap-2 text-[11px] font-bold cursor-pointer" style={{ color: "var(--text-muted)" }}>
+                    <input type="checkbox" checked={markPaid} onChange={(e) => setMarkPaid(e.target.checked)} />
+                    العملية اتنفذت فعلاً في البنك (سجّلها معتمدة)
+                  </label>
                   <button type="button" onClick={handleSave} disabled={!manualAmount || !category} className="btn btn-primary w-full py-2.5 text-sm">
-                    <Save size={14} /> حفظ كمعلق
+                    <Save size={14} /> {markPaid ? "حفظ" : "حفظ كمعلق"}
                   </button>
                 </div>
               )}
