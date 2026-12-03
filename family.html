@@ -588,6 +588,14 @@ body.dark .quote-card{background:linear-gradient(135deg,var(--bg-card) 0%,rgba(9
   font-size:14px;font-weight:600;transition:all .2s;font-size:16px !important /* mobile iOS zoom prevention */}
 .search-input:focus{border-color:var(--accent);background:var(--bg-card);box-shadow:0 0 0 4px var(--accent-soft);outline:none}
 .search-input::placeholder{color:var(--text-muted);font-weight:500}
+.sug-list{position:absolute;top:calc(100% + 6px);right:0;left:0;z-index:40;background:var(--bg-card);border:1px solid var(--border,rgba(10,22,40,.1));border-radius:14px;box-shadow:var(--shadow-3);overflow:hidden}
+.sug-list[hidden]{display:none}
+.sug-row{display:flex;align-items:center;gap:10px;width:100%;padding:12px 14px;background:transparent;border:none;border-bottom:1px solid rgba(10,22,40,.06);text-align:right;cursor:pointer;min-height:46px;font-family:inherit}
+.sug-row:last-child{border-bottom:none}
+.sug-row:active,.sug-row:hover{background:var(--accent-soft)}
+.sug-name{flex:1;font-size:14px;font-weight:800;color:var(--text-primary)}
+.sug-cat{font-size:11px;font-weight:700;color:var(--text-muted)}
+.sug-price{font-size:12px;font-weight:800;color:var(--accent)}
 .search-icon{position:absolute;right:16px;top:50%;transform:translateY(-50%);color:var(--text-muted);
   pointer-events:none;width:18px;height:18px;display:flex;align-items:center;justify-content:center}
 .search-icon svg{width:100%;height:100%}
@@ -1405,6 +1413,7 @@ button:focus-visible,a:focus-visible{outline:2px solid var(--accent);outline-off
         <div class="search-box">
           <span class="search-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="M20.5 20.5l-4.4-4.4"/></svg></span>
           <input type="text" class="search-input" id="searchInput" placeholder="ابحث أو قول بصوتك..." autocomplete="off">
+          <div class="sug-list" id="searchSug" role="listbox" hidden></div>
           <button class="voice-btn" id="voiceBtn" aria-label="إدخال صوتي">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M19 11a7 7 0 0 1-14 0M12 18v4M8 22h8"/></svg>
           </button>
@@ -3673,6 +3682,29 @@ function renderItemBtn(item,catKey,catLabel){
     logoHtml+'<span class="item-name">'+esc(item)+'</span>'+priceHtml+catHtml+'</button>';
 }
 
+function hideSearchSug(){var l=document.getElementById('searchSug');if(l){l.hidden=true;l.innerHTML='';}}
+function showSearchSug(q){
+  var l=document.getElementById('searchSug');if(!l)return;
+  q=normAr(q||'');
+  if(!q){hideSearchSug();return;}
+  var starts=[],has=[],seen={};
+  Object.keys(CATEGORIES).forEach(function(k){
+    (CATEGORIES[k].items||[]).forEach(function(item){
+      if(seen[item])return;var n=normAr(item);var i=n.indexOf(q);
+      if(i<0)return;seen[item]=true;
+      var r={item:item,cat:k,label:CATEGORIES[k].label};
+      (i===0||n.charAt(i-1)===' '?starts:has).push(r);
+    });
+  });
+  var list=starts.concat(has).slice(0,6);
+  if(!list.length){hideSearchSug();return;}
+  l.innerHTML=list.map(function(r){
+    var pr=getItemPrice(r.item);
+    return '<button type="button" class="sug-row" role="option" data-i="'+esc(r.item)+'" data-c="'+esc(r.cat)+'"><span class="sug-name">'+esc(r.item)+'</span><span class="sug-cat">'+esc(r.label||'')+'</span>'+(pr!==null&&pr!==undefined?'<span class="sug-price">'+pr+'</span>':'')+'</button>';
+  }).join('');
+  l.hidden=false;
+}
+
 function renderItems(filter){
   filter=(filter||'').trim();
   var box=document.getElementById('items');if(!box)return;
@@ -5196,7 +5228,22 @@ function bindEvents(){
     if(navigator.vibrate)navigator.vibrate(15);
   });
 
-  document.getElementById('searchInput').addEventListener('input',function(e){ renderItems(e.target.value.trim()); });
+  document.getElementById('searchInput').addEventListener('input',function(e){ renderItems(e.target.value.trim()); showSearchSug(e.target.value); });
+  document.getElementById('searchInput').addEventListener('focus',function(e){ showSearchSug(e.target.value); });
+  document.getElementById('searchInput').addEventListener('blur',function(){ setTimeout(hideSearchSug,150); });
+  document.getElementById('searchSug').addEventListener('pointerdown',function(e){ e.preventDefault(); });
+  document.getElementById('searchSug').addEventListener('click',function(e){
+    var btn=e.target.closest('.sug-row');if(!btn)return;
+    selectedItem=btn.dataset.i;
+    if(btn.dataset.c&&CATEGORIES[btn.dataset.c])selectedCategory=btn.dataset.c;
+    document.getElementById('searchInput').value='';
+    hideSearchSug();
+    var hint=document.getElementById('searchHint');if(hint)hint.classList.remove('show');
+    renderCats();renderItems();
+    applyAutoPrice(selectedItem,true);
+    document.getElementById('amount').focus();
+    if(navigator.vibrate)navigator.vibrate(15);
+  });
 
   document.getElementById('voiceBtn').addEventListener('click',startVoice);
   document.getElementById('amountClear').addEventListener('click',function(e){
