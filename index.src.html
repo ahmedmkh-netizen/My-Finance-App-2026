@@ -1711,7 +1711,6 @@
       const LAST_SYNC_LS_KEY = "v88_last_sync_ts";
       const ALLOWED_EMAIL = "ahmedmkh@gmail.com";
       const CURRENT_ENGINE_VERSION = 36;
-      const DEFAULT_PIN = "8686";
       const PIN_HASH_KEY = "finance_pin_hash_v88";
       const STORAGE_KEY = "finance_tracker_V90_1_0";
       const LEGACY_KEYS = [
@@ -2086,13 +2085,7 @@
       };
       const verifyPin = async (pin) => {
         const stored = getStoredPinHash();
-        if (!stored) {
-          if (pin === DEFAULT_PIN) {
-            try { await savePinHash(pin); } catch (e) { console.warn("[daftari] save PIN hash failed:", e); }
-            return true;
-          }
-          return false;
-        }
+        if (!stored) return false; /* مفيش رمز محفوظ على الجهاز: شاشة القفل بتطلب اختيار رمز جديد، مفيش رمز افتراضي */
         if (!stored.startsWith("pbkdf2_")) return false;
         try {
           const current = await hashPin(pin);
@@ -7191,7 +7184,15 @@ const getCycleRange = (card, cycleKey) => {
                 firebase.auth().signOut();
               }
             })
-            .catch((err) => setError(err.message || "خطأ في تسجيل الدخول"))
+            .catch((err) => {
+              const c = err && err.code;
+              if (c === "auth/popup-blocked" || c === "auth/operation-not-supported-in-this-environment" || c === "auth/web-storage-unsupported") {
+                firebase.auth().signInWithRedirect(provider).catch((e2) => setError((e2 && e2.message) || "خطأ في تسجيل الدخول"));
+                return;
+              }
+              if (c === "auth/popup-closed-by-user" || c === "auth/cancelled-popup-request") return;
+              setError(err.message || "خطأ في تسجيل الدخول");
+            })
             .finally(() => setIsLoading(false));
         };
         return (
@@ -7255,6 +7256,17 @@ const getCycleRange = (card, cycleKey) => {
         const pressTimerRef = useRef(null);
         const clearTimerRef = useRef(null);
         const navTimerRef = useRef(null);
+        const [setupMode] = useState(() => !getStoredPinHash());
+        const [firstPin, setFirstPin] = useState("");
+        const [setupErr, setSetupErr] = useState("");
+        const [lockUntil, setLockUntil] = useState(() => { try { return Number((JSON.parse(localStorage.getItem("daftari_pin_fail_v1") || "{}")).until) || 0; } catch (e) { return 0; } });
+        const [tick, setTick] = useState(0);
+        useEffect(() => {
+          if (lockUntil <= Date.now()) return;
+          const t = setInterval(() => { setTick((x) => x + 1); if (Date.now() >= lockUntil) clearInterval(t); }, 1000);
+          return () => clearInterval(t);
+        }, [lockUntil]);
+        const lockLeft = Math.max(0, Math.ceil((lockUntil - Date.now()) / 1000));
         const [bioOn] = useState(() => BIO.enabled());
         const [bioBusy, setBioBusy] = useState(false);
         const [bioMsg, setBioMsg] = useState("");
@@ -7276,6 +7288,7 @@ const getCycleRange = (card, cycleKey) => {
 
         const handleDigit = useCallback((d) => {
           if (pin.length >= 4 || success) return;
+          if (lockUntil > Date.now()) return;
           const next = (pin + d).slice(0, 4);
           setPin(next);
           setLastPressed(d);
@@ -7286,8 +7299,19 @@ const getCycleRange = (card, cycleKey) => {
           if (next.length === 4) {
             if (navTimerRef.current) clearTimeout(navTimerRef.current);
             navTimerRef.current = setTimeout(async () => {
+              if (setupMode) {
+                if (!firstPin) { setFirstPin(next); setPin(""); setSetupErr(""); return; }
+                if (firstPin !== next) {
+                  setError(true); setSetupErr("الرمزين مش متطابقين، ابدأ من الأول");
+                  if (clearTimerRef.current) clearTimeout(clearTimerRef.current);
+                  clearTimerRef.current = setTimeout(() => { setPin(""); setFirstPin(""); setError(false); }, 900);
+                  return;
+                }
+                try { await savePinHash(next); } catch (e) { setSetupErr("ماقدرناش نحفظ الرمز"); setPin(""); setFirstPin(""); return; }
+              }
               const ok = await verifyPin(next);
               if (ok) {
+                try { localStorage.removeItem("daftari_pin_fail_v1"); } catch (e) {}
                 setSuccess(true);
                 if (navigator.vibrate) navigator.vibrate([10, 30, 10]);
                 try { await savePinSession(next); } catch (e) { console.warn("[daftari] save PIN session failed:", e); }
@@ -7297,6 +7321,13 @@ const getCycleRange = (card, cycleKey) => {
                 setError(true);
                 if (navigator.vibrate) navigator.vibrate([40, 40, 40]);
                 setAttempts((a) => a + 1);
+                try {
+                  const f = JSON.parse(localStorage.getItem("daftari_pin_fail_v1") || "{}");
+                  const n = (Number(f.n) || 0) + 1;
+                  let until = 0;
+                  if (n % 5 === 0) { until = Date.now() + Math.min(900, 30 * Math.pow(2, Math.floor(n / 5) - 1)) * 1000; setLockUntil(until); }
+                  localStorage.setItem("daftari_pin_fail_v1", JSON.stringify({ n, until }));
+                } catch (e) {}
                 if (clearTimerRef.current) clearTimeout(clearTimerRef.current);
                 clearTimerRef.current = setTimeout(() => {
                   setPin("");
@@ -7305,7 +7336,7 @@ const getCycleRange = (card, cycleKey) => {
               }
             }, 150);
           }
-        }, [pin, success, onSuccess]);
+        }, [pin, success, onSuccess, lockUntil, setupMode, firstPin]);
 
         const handleDelete = useCallback(() => {
           if (!success) setPin((p) => p.slice(0, -1));
@@ -7343,10 +7374,10 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
                     : (<Lock size={32} className="text-white drop-shadow-lg" />)}
                 </div>
                 <h1 className="text-xl sm:text-2xl font-black text-white mb-1 tracking-tight">
-                  {success ? "مرحباً بك" : error ? "رمز غير صحيح" : "أهلاً بعودتك"}
+                  {success ? "مرحباً بك" : error ? (setupMode ? "الرمزين مش متطابقين" : "رمز غير صحيح") : setupMode ? (firstPin ? "اكتب الرمز تاني للتأكيد" : "اختار رمز دخول جديد") : "أهلاً بعودتك"}
                 </h1>
                 <p className="text-xs sm:text-sm font-medium text-slate-400">
-                  {success ? "جارٍ فتح التطبيق..." : error ? `محاولة خاطئة (${attempts})` : "أدخل رمز الدخول للمتابعة"}
+                  {success ? "جارٍ فتح التطبيق..." : lockLeft > 0 ? `استنى ${lockLeft} ثانية قبل المحاولة الجاية` : setupErr ? setupErr : error ? `محاولة خاطئة (${attempts})` : setupMode ? "٤ أرقام، هتحتاجه لو البصمة ماشتغلتش" : "أدخل رمز الدخول للمتابعة"}
                 </p>
               </div>
 
@@ -17763,7 +17794,7 @@ const handleToggleAutoReminders = useCallback((v) => {
           let hiddenAt = 0;
           const onVis = () => {
             if (document.hidden) { hiddenAt = Date.now(); return; }
-            if (hiddenAt && BIO.enabled() && Date.now() - hiddenAt > 60000) {
+            if (hiddenAt && BIO.enabled() && Date.now() - hiddenAt > 300000) {
               sessionStorage.removeItem(PIN_SESSION_KEY);
               setPinVerified(false);
             }
@@ -18059,6 +18090,9 @@ const handleToggleAutoReminders = useCallback((v) => {
           }
         }, [isAuthenticated, isOnline, data, addNotification]);
         useEffect(() => {
+          /* الجلسة تفضل على الجهاز (LOCAL) عشان مفيش تسجيل دخول جوجل كل مرة */
+          try { firebase.auth().setPersistence(firebase.auth.Auth.Persistence.LOCAL).catch(() => {}); } catch (e) {}
+          try { firebase.auth().getRedirectResult().catch(() => {}); } catch (e) {}
           const unsub = firebase.auth().onAuthStateChanged((user) => {
             setAuthLoading(false);
             setIsAuthenticated(!!(user && user.email === ALLOWED_EMAIL));
@@ -19276,6 +19310,21 @@ useEffect(() => {
               onSuccess={async (pin) => {
                 try { await savePinSession(pin); } catch (e) { console.warn("[daftari] save PIN session failed:", e); }
                 setPinVerified(true);
+                if (pin && !BIO.enabled() && !localStorage.getItem("daftari_bio_offer_v1")) {
+                  BIO.supported().then((ok) => {
+                    if (!ok) return;
+                    setTimeout(() => dispatch({
+                      type: "SHOW_CONFIRM", danger: false, title: "فتح بالبصمة",
+                      message: "تفعّل فتح التطبيق بالبصمة؟ الرمز يفضل بديل لو البصمة ماشتغلتش.",
+                      onConfirm: async () => {
+                        try { localStorage.setItem("daftari_bio_offer_v1", "1"); } catch (e) {}
+                        dispatch({ type: "HIDE_CONFIRM" });
+                        try { await BIO.register("دفتري"); } catch (e) {}
+                      },
+                      onCancel: () => { try { localStorage.setItem("daftari_bio_offer_v1", "1"); } catch (e) {} dispatch({ type: "HIDE_CONFIRM" }); },
+                    }), 900);
+                  });
+                }
               }}
               onLogout={() => {
                 firebase.auth().signOut();
