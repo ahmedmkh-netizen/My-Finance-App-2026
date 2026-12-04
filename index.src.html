@@ -2233,6 +2233,7 @@ const DEFAULT_CARDS = [
         1809: { method: "cib_savings", linkedCardId: null, bank: "CIB", kind: "account", label: "CIB توفير" },
         8238: { method: "cib_savings", linkedCardId: null, bank: "CIB", kind: "account", label: "CIB توفير (8238)" },
         2106: { method: "aaib_savings", linkedCardId: null, bank: "AAIB", kind: "account", label: "AAIB توفير" },
+        "1001-01": { method: "aaib_savings", linkedCardId: null, bank: "AAIB", kind: "account", label: "AAIB توفير (1001-01)" },
         1016: { method: "cib_card", linkedCardId: 1, bank: "CIB", kind: "card", label: "Titanium" },
         9360: { method: "cib_card", linkedCardId: 1, bank: "CIB", kind: "subcard", label: "Titanium فرعية 9360" },
         9352: { method: "cib_card", linkedCardId: 1, bank: "CIB", kind: "subcard", label: "Titanium فرعية 9352" },
@@ -6327,6 +6328,29 @@ const getCycleRange = (card, cycleKey) => {
           return result;
         }
 
+        /* تحويل صادر IPN: "Transfer reference #12d6f021 of EGP 200.00 has been debited from your account 1001-01 through IPN on 04/12/2026 at 21:55, your available balance is 6008.23." */
+        m = text.match(
+          /Transfer reference\s*#?(\w+)\s+of EGP\s*([\d,]+\.?\d*)\s+has been debited from your account\s+([\w-]+)\s+through\s+(\w+)\s+on\s+(\d{2}\/\d{2}\/\d{4})(?:\s+at\s+(\d{1,2}:\d{2}))?[,.]?\s*(?:your available balance is\s*(?:EGP\s*)?([\d,]+\.?\d*))?/i,
+        );
+        if (m) {
+          result.ok = true;
+          result.ref = m[1];
+          result.amount = parseFloat(m[2].replace(/,/g, ""));
+          result.accountRef = m[3];
+          result.channel = m[4].toUpperCase();
+          const [dd2, mm2, yyyy2] = m[5].split("/");
+          result.date = `${yyyy2}-${mm2}-${dd2}`;
+          if (m[6]) result.time = m[6];
+          if (m[7]) result.availableBalance = parseFloat(m[7].replace(/,/g, ""));
+          result.description = `تحويل صادر (${result.channel} ${m[1]})`;
+          const mapInfoO = CARD_LAST4_MAP[m[3]];
+          if (mapInfoO) { result.bank = mapInfoO.bank; result.cardLabel = mapInfoO.label; result.method = mapInfoO.method; }
+          else result.notes.push(`⚠️ الحساب ${m[3]} مش معروف في التطبيق — اختار الحساب`);
+          result.notes.push(`✅ تحويل صادر ${result.amount} ج.م (${result.channel} #${m[1]})`);
+          result.notes.push("ℹ️ الرسالة مفيهاش اسم المستلم — اكتبه لو عايز");
+          return result;
+        }
+
         /* تحويل وارد IPN: "You have received a transfer reference #fe5ace21 with EGP 800 from ismail zakaria through IPN on 03/12/2026 at 16:02." */
         m = text.match(
           /received a transfer reference\s*#?(\w+)\s+with EGP\s*([\d,]+\.?\d*)\s+from\s+(.+?)\s+through\s+(\w+)\s+on\s+(\d{2}\/\d{2}\/\d{4})(?:\s+at\s+(\d{1,2}:\d{2}))?/i,
@@ -6363,6 +6387,101 @@ const getCycleRange = (card, cycleKey) => {
         result.notes.push("⚠️ لم يتم التعرف على النمط — أدخل البيانات يدوياً");
         return result;
       };
+
+      // SMS_IMPORT_START
+      /* ═══ استيراد رسائل البنك: تقسيم، تكرار بالمرجع، فرق الرصيد، الرسوم، بناء الصفوف (دوال صافية، مختبرة في tests/sms) ═══ */
+      const smsSplitMessages = (raw) => {
+        const text = String(raw || "").replace(/\r\n/g, "\n").trim();
+        if (!text) return [];
+        const out = [];
+        text.split(/\n\s*\n/).map((c) => c.trim()).filter(Boolean).forEach((chunk) => {
+          const lines = chunk.split("\n").map((l) => l.trim()).filter(Boolean);
+          if (lines.length > 1 && lines.every((l) => parseBankSms(l).ok)) lines.forEach((l) => out.push(l));
+          else out.push(lines.join(" "));
+        });
+        return out;
+      };
+      const smsStampKey = (p) => `${p.date || ""} ${p.time || "00:00"}`;
+      /* تكرار: المرجع (IPN #) في أي صف حتى لو المبلغ اتغير، وإلا نفس نص الرسالة، وإلا نفس المبلغ والتاريخ والحساب (المنطق القديم) */
+      const smsFindDuplicate = (res, txs, rawText) => {
+        if (!res || !res.ok) return null;
+        const ref = res.ref ? String(res.ref) : "";
+        const hit = (txs || []).find((t) => {
+          if (!t || t.source === "void") return false;
+          if (ref && (String(t.smsRef || "") === ref || String(t.description || "").includes("#" + ref) || String(t.note || "").includes(ref))) return true;
+          if (t.smsRawText && t.smsRawText === rawText) return true;
+          if (ref) return false;
+          if (!(res.amount > 0) || Math.abs(safeNumber(t.amount) - res.amount) >= 0.005) return false;
+          const dt = parseISODate(t.date), dr = parseISODate(res.date);
+          if (!dt || !dr) return false;
+          const near = Math.abs(dt.getTime() - dr.getTime()) <= 86400000;
+          const sameCard = (res.last4 && String(t.cardLast4 || "") === String(res.last4)) || (res.linkedCardId && t.linkedCardId === res.linkedCardId);
+          const sameAccount = res.method && t.method === res.method && res.type === t.type;
+          return (t.date === res.date && sameCard) || (near && sameAccount);
+        });
+        return hit ? { id: hit.id, label: hit.description || hit.category || "" , byRef: !!ref } : null;
+      };
+      /* مطابقة الرصيد: رصيد التطبيق قبل − المبلغ − الرسوم لازم يساوي رصيد الرسالة */
+      const smsBalanceCheck = (prevBalance, amount, fee, smsBalance) => {
+        const diff = Math.round((safeNumber(prevBalance) - safeNumber(amount) - safeNumber(fee) - safeNumber(smsBalance)) * 100) / 100;
+        return { diff, match: Math.abs(diff) < 0.005 };
+      };
+      /* الرسوم المقترحة من فرق الرصيد: بين صفر و٥ جنيه فقط، غير كده مش بنفترض رسوم */
+      const smsSuggestFee = (prevBalance, amount, smsBalance) => {
+        const d = Math.round((safeNumber(prevBalance) - safeNumber(amount) - safeNumber(smsBalance)) * 100) / 100;
+        return d >= 0 && d <= 5 ? d : null;
+      };
+      /* حساب سلسلة الأرصدة بالترتيب الزمني (وقت الرسالة)، كل رسالة بتتحسب بعد اللي قبلها في نفس الدفعة */
+      const smsComputeChecks = (items, getBalance) => {
+        const order = items.map((it, i) => i).sort((a, b) => smsStampKey(items[a].parsed).localeCompare(smsStampKey(items[b].parsed)) || a - b);
+        const running = {};
+        const out = items.map(() => null);
+        order.forEach((i) => {
+          const it = items[i];
+          const m = it.method;
+          if (!it.include || !m || !ACCOUNT_KEYS.includes(m)) return;
+          if (running[m] === undefined) running[m] = safeNumber(getBalance(m));
+          const amt = safeNumber(parseNumberInput(it.amount));
+          const fee = safeNumber(parseNumberInput(it.fee));
+          const signed = it.parsed.type === "income" ? -amt : amt;
+          const sb = it.parsed.availableBalance;
+          if (sb !== undefined && sb !== null && !(it.parsed.type === "income")) {
+            const c = smsBalanceCheck(running[m], amt, fee, sb);
+            const suggested = smsSuggestFee(running[m], amt, sb);
+            out[i] = { prev: running[m], diff: c.diff, match: c.match, suggestedFee: suggested, smsBalance: sb };
+            running[m] = c.match ? sb : Math.round((running[m] - amt - fee) * 100) / 100;
+          } else {
+            running[m] = Math.round((running[m] - signed - fee) * 100) / 100;
+          }
+        });
+        return out;
+      };
+      /* بناء الصفوف: دايما معلّق (إلا لو أحمد علّم "اعتمد")، ومعاها صف الرسوم لو فيه */
+      const smsBuildRows = (item, ctx) => {
+        const p = item.parsed;
+        const amt = roundMoney(parseNumberInput(item.amount));
+        const d = parseISODate(item.date || p.date) || new Date();
+        const status = ctx.approve ? "paid" : "pending";
+        const recipient = String(item.recipient || "").trim();
+        const ref = p.ref ? String(p.ref) : "";
+        const month = ctx.months[d.getMonth()];
+        const base = { date: item.date || p.date, month, year: d.getFullYear(), monthIndex: d.getMonth(), method: item.method, status, source: "sms", smsRef: ref || undefined, smsBank: p.bank, time: p.time || undefined, createdAt: ctx.nowIso, updatedAt: ctx.nowIso };
+        let description = p.description || "SMS import";
+        if (ref && p.type === "expense" && !p.linkedCardId) description = `${recipient ? "تحويل إلى " + recipient : "تحويل صادر"} - IPN #${ref}`;
+        else if (ref && recipient && p.type === "income") description = `تحويل وارد من ${recipient} - IPN #${ref}`;
+        const mainId = ctx.getId();
+        const rows = [{
+          ...base, id: mainId, type: p.type, subType: p.subType, kind: ctx.kind.OPERATIONAL, category: item.category, amount: amt, description,
+          beneficiaryName: item.beneficiaryName, recipientName: recipient || undefined, smsRawText: p.rawText, linkedCardId: p.linkedCardId || undefined, cardLast4: p.last4 || undefined,
+        }];
+        const fee = roundMoney(parseNumberInput(item.fee));
+        if (fee > 0) rows.push({
+          ...base, id: ctx.getId(), type: "expense", subType: "withdrawal", kind: ctx.kind.FINANCIAL, category: "رسوم تحويلات", amount: fee,
+          description: `رسوم تحويل${recipient ? " إلى " + recipient : ""}${ref ? " - IPN #" + ref : ""}`, feeForTxId: mainId, smsRawText: undefined,
+        });
+        return rows;
+      };
+      // SMS_IMPORT_END
 
       const groupTransactionsByDate = (list) => {
         const groups = {};
@@ -16591,17 +16710,11 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
       /* ═══════════════ SMS PARSER MODAL ═══════════════ */
       const SmsParserModal = memo(({ isOpen, onClose, dispatch, addNotification, saveHistory, data }) => {
         const [rawText, setRawText] = useState("");
-        const [parsed, setParsed] = useState(null);
-        const [category, setCategory] = useState("");
-        const [method, setMethod] = useState("cash");
-        const [manualAmount, setManualAmount] = useState("");
-        const [manualDate, setManualDate] = useState("");
-        const [markPaid, setMarkPaid] = useState(true);
+        const [items, setItems] = useState(null);
+        const [approve, setApprove] = useState(false);
 
         useEffect(() => {
-          if (!isOpen) {
-            setRawText(""); setParsed(null); setCategory(""); setMethod("cash"); setManualAmount(""); setManualDate(""); setMarkPaid(true);
-          }
+          if (!isOpen) { setRawText(""); setItems(null); setApprove(false); }
         }, [isOpen]);
 
         const handlePaste = async () => {
@@ -16620,84 +16733,91 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
           }
         };
 
+        const aliases = data.smsAccountAliases || {};
+        const getBalance = (m) => safeNumber(computeBalancesAsOf(data)[m]);
+
         const handleAnalyze = () => {
           if (!rawText.trim()) { addNotification({ type: "error", title: "الصق رسالة البنك أولاً" }); return; }
-          const res = parseBankSms(rawText);
-          /* تنبيه تكرار: نفس المبلغ والتاريخ ونفس الكارت موجودة بالفعل */
-          try {
-            if (res.ok && res.amount > 0) {
-              const dayMs = 86400000;
-              const dup = (data.transactions || []).find((t) => {
-                if (!t || t.source === "void" || Math.abs(safeNumber(t.amount) - res.amount) >= 0.005) return false;
-                if (res.ref && (t.smsRef === res.ref || String(t.description || "").includes(res.ref))) return true;
-                if (t.smsRawText && t.smsRawText === rawText) return true;
-                const dt = parseISODate(t.date), dr = parseISODate(res.date);
-                if (!dt || !dr) return false;
-                const near = Math.abs(dt.getTime() - dr.getTime()) <= dayMs;
-                const sameDay = t.date === res.date;
-                const sameCard = (res.last4 && String(t.cardLast4 || "") === String(res.last4)) ||
-                  (res.linkedCardId && t.linkedCardId === res.linkedCardId);
-                const sameAccount = res.method && t.method === res.method && res.type === t.type;
-                return (sameDay && sameCard) || (near && sameAccount);
-              });
-              if (dup) {
-                res.duplicateOf = dup.id;
-                res.notes.unshift(`⚠️ عملية مشابهة موجودة بالفعل: "${dup.description || dup.category}" بنفس المبلغ والتاريخ. تأكد قبل الحفظ.`);
-              }
-            }
-          } catch (e) {}
-          setParsed(res);
-          if (res.linkedCardId) {
-            const card = data.cards?.find((c) => c.id === res.linkedCardId);
-            if (card) setMethod(getCardMethod(card));
-          } else if (res.method) {
-            setMethod(res.method);
-          }
-          if (res.amount > 0) setManualAmount(String(res.amount));
-          setManualDate(res.date || "");
-          if (res.duplicateOf) {
-            addNotification({ type: "warning", title: "⚠️ العملية دي موجودة بالفعل؟", message: "فيه عملية بنفس المبلغ والتاريخ والكارت", duration: 7000 });
-          } else if (res.ok) {
-            addNotification({ type: "success", title: `تم التحليل: ${fmt(res.amount)} ج.م`, message: `${res.type === "income" ? "دخل" : "مصروف"} • ${res.bank || "بنك"}`, duration: 5000 });
-          } else {
-            addNotification({ type: "warning", title: "تحليل جزئي", message: res.notes.join(" • ") });
-          }
+          const msgs = smsSplitMessages(rawText);
+          const seen = new Set();
+          const built = msgs.map((msg) => {
+            const res = parseBankSms(msg);
+            const dup = smsFindDuplicate(res, data.transactions || [], msg) || (res.ref && seen.has(res.ref) ? { id: null, label: "نفس المرجع في رسالة تانية في الدفعة", byRef: true } : null);
+            if (res.ref) seen.add(res.ref);
+            let method = "";
+            if (res.linkedCardId) {
+              const card = data.cards?.find((c) => c.id === res.linkedCardId);
+              method = card ? getCardMethod(card) : (res.method || "");
+            } else if (res.method) method = res.method;
+            else if (res.accountRef && aliases[res.accountRef]) method = aliases[res.accountRef];
+            const unknownAccount = !method;
+            return {
+              raw: msg, parsed: res, dup, include: !dup, method, unknownAccount, remember: false,
+              category: "", amount: res.amount > 0 ? String(res.amount) : "", date: res.date || "", fee: "", recipient: "",
+            };
+          });
+          /* الرسوم المقترحة من فرق الرصيد */
+          /* بالترتيب الزمني: رسوم الرسالة الأولى تتحسب الأول وبعدين تدخل في رصيد اللي بعدها */
+          built.map((it, i) => i).sort((x, y) => smsStampKey(built[x].parsed).localeCompare(smsStampKey(built[y].parsed)) || x - y).forEach((i) => {
+            const it = built[i];
+            const c = smsComputeChecks(built, getBalance)[i];
+            if (c && it.parsed.ref && it.parsed.type === "expense" && c.suggestedFee !== null && c.suggestedFee > 0) it.fee = String(c.suggestedFee);
+          });
+          setItems(built);
+          setApprove(false);
+          const okN = built.filter((b) => b.parsed.ok).length;
+          if (!built.length) addNotification({ type: "warning", title: "مفيش رسائل" });
+          else if (okN === built.length) addNotification({ type: "success", title: `تم تحليل ${built.length} رسالة`, duration: 4000 });
+          else addNotification({ type: "warning", title: "تحليل جزئي", message: `${okN} من ${built.length} اتعرفت` });
         };
 
+        const patch = (i, p) => setItems((arr) => arr.map((it, k) => (k === i ? { ...it, ...p } : it)));
+        const checks = useMemo(() => (items ? smsComputeChecks(items, getBalance) : []), [items, data]);
+
         const handleSave = () => {
-          const amt = parseNumberInput(manualAmount);
-          if (!amt || amt <= 0) { addNotification({ type: "error", title: "أدخل مبلغ صالح" }); return; }
-          if (!category) { addNotification({ type: "error", title: "اختر الفئة" }); return; }
-          const d = parseISODate(manualDate || parsed.date) || new Date();
-          const year = d.getFullYear();
-          const month = ALL_MONTHS[d.getMonth()];
-          if (isMonthClosed(data, year, month)) { addNotification({ type: "error", title: `شهر ${month} ${year} مغلق` }); return; }
+          const toSave = (items || []).filter((it) => it.include);
+          if (!toSave.length) { addNotification({ type: "error", title: "مفيش رسائل للحفظ" }); return; }
+          for (const it of toSave) {
+            if (!parseNumberInput(it.amount) || parseNumberInput(it.amount) <= 0) { addNotification({ type: "error", title: "أدخل مبلغ صالح" }); return; }
+            if (!it.method) { addNotification({ type: "error", title: "اختار الحساب" }); return; }
+            if (!it.category) { addNotification({ type: "error", title: "اختر الفئة" }); return; }
+            const d = parseISODate(it.date || it.parsed.date) || new Date();
+            if (isMonthClosed(data, d.getFullYear(), ALL_MONTHS[d.getMonth()])) { addNotification({ type: "error", title: `شهر ${ALL_MONTHS[d.getMonth()]} ${d.getFullYear()} مغلق` }); return; }
+          }
           saveHistory();
-          const newTx = {
-            id: getSafeId(), type: parsed.type, subType: parsed.subType,
-            kind: KIND.OPERATIONAL,
-            category: /العمدة/.test(String(parsed.rawText || rawText || "")) ? ADVANCE_CATEGORY : normalizeCategory(category),
-            beneficiaryName: /العمدة/.test(String(parsed.rawText || rawText || "")) ? "العمدة" : undefined,
-            amount: roundMoney(amt), description: parsed.description || "SMS import",
-            method, date: manualDate || parsed.date, month, year, monthIndex: d.getMonth(),
-            status: markPaid ? "paid" : "pending", source: "sms", smsRawText: parsed.rawText, smsRef: parsed.ref || undefined,
-            smsBank: parsed.bank, linkedCardId: parsed.linkedCardId || undefined,
-            cardLast4: parsed.last4 || undefined, time: parsed.time || undefined,
-            createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
-          };
-          dispatch({ type: "UPDATE_TRANSACTIONS", payload: sortTransactions([newTx, ...(data.transactions || [])]) });
-          addNotification({ type: "success", title: markPaid ? "تم الحفظ (معتمدة)" : "تم الحفظ كمعلق", message: markPaid ? "الرسالة هي تأكيد البنك، اتسجلت كمدفوعة" : "راجعها واعتمدها من صفحة الحركات", duration: 5000 });
+          const nowIso = new Date().toISOString();
+          let newRows = [];
+          toSave.forEach((it) => {
+            const text = String(it.parsed.rawText || it.raw || "");
+            const isOmda = /العمدة/.test(text);
+            const rows = smsBuildRows(
+              { ...it, category: isOmda ? ADVANCE_CATEGORY : normalizeCategory(it.category), beneficiaryName: isOmda ? "العمدة" : undefined },
+              { approve, months: ALL_MONTHS, getId: getSafeId, nowIso, kind: KIND },
+            );
+            newRows = newRows.concat(rows);
+          });
+          dispatch({ type: "UPDATE_TRANSACTIONS", payload: sortTransactions([...newRows, ...(data.transactions || [])]) });
+          toSave.forEach((it) => {
+            if (it.remember && it.parsed.accountRef && it.method) dispatch({ type: "SET_SMS_ACCOUNT_ALIAS", payload: { ref: it.parsed.accountRef, method: it.method } });
+          });
+          addNotification({
+            type: "success", title: approve ? "تم الحفظ (معتمدة)" : "تم الحفظ كمعلّق للمراجعة",
+            message: `${newRows.length} صف${newRows.length > 2 ? "وف" : ""} (${toSave.length} رسالة)`, duration: 5000,
+          });
           onClose();
         };
 
         if (!isOpen) return null;
 
+        const saveCount = (items || []).filter((it) => it.include).reduce((s, it) => s + 1 + (parseNumberInput(it.fee) > 0 ? 1 : 0), 0);
+        const label = (t) => (<label className="text-[11px] font-bold block mb-1" style={{ color: "var(--text-muted)" }}>{t}</label>);
+
         return (
-          <Modal isOpen={true} onClose={onClose} title="تحليل رسالة بنك" icon="📱" size="lg">
+          <Modal isOpen={true} onClose={onClose} title="تحليل رسائل بنك" icon="📱" size="lg">
             <div className="space-y-3">
               <div>
                 <div className="flex justify-between items-center mb-1.5">
-                  <label className="text-[11px] font-bold" style={{ color: "var(--text-muted)" }}>الصق رسالة البنك هنا</label>
+                  <label className="text-[11px] font-bold" style={{ color: "var(--text-muted)" }}>الصق رسالة أو أكتر (سطر فاضي بين كل رسالة)</label>
                   <button type="button" onClick={handlePaste} className="text-[11px] font-black text-[color:var(--accent)] flex items-center gap-1">📋 لصق تلقائي</button>
                 </div>
                 <textarea
@@ -16706,79 +16826,131 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
                   value={rawText} onChange={(e) => setRawText(e.target.value)} dir="auto"
                 />
                 <p className="text-[10px] mt-1.5 leading-relaxed" style={{ color: "var(--text-muted)" }}>
-                  💡 يدعم: 1016 (Titanium) • 9360/9352/2014 (Titanium فرعية) • 3391/3557 (Signature) • 6015 (SWYPE) • 9982/1186 (Tainum ADIB) • 1809/8238 (CIB) • 2106 (AAIB توفير)
-                  <br />يدعم كمان: تحويل وارد IPN، خصم/إيداع حساب CIB، سحب بطاقة AAIB، استرداد ADIB • 2106 (AAIB)
-                  <br />🛡️ يرفض رسائل OTP تلقائياً
+                  💡 يدعم: 1016 (Titanium) • 9360/9352/2014 (Titanium فرعية) • 3391/3557 (Signature) • 6015 (SWYPE) • 9982/1186 (Tainum ADIB) • 1809/8238 (CIB) • 2106 و 1001-01 (AAIB توفير)
+                  <br />يدعم كمان: تحويل وارد وصادر IPN، خصم/إيداع حساب CIB، سحب بطاقة AAIB، استرداد ADIB
+                  <br />🛡️ يرفض رسائل OTP تلقائياً • كل حاجة بتتحفظ معلّقة للمراجعة
                 </p>
               </div>
               <button type="button" onClick={handleAnalyze} disabled={!rawText.trim()} className="btn btn-primary w-full py-2.5 text-sm">
-                <Sparkles size={14} /> حلّل الرسالة
+                <Sparkles size={14} /> حلّل
               </button>
-              {parsed && (
-                <div className="space-y-3 pt-3 animate-fadeIn" style={{ borderTop: "1px solid var(--border-subtle)" }}>
-                  <div className={`p-3 rounded-lg ${parsed.ok ? "bg-emerald-50 dark:bg-emerald-950/30" : "bg-amber-50 dark:bg-amber-950/30"}`}>
-                    <div className="flex items-center gap-2 mb-2">
-                      {parsed.ok ? (<CheckCircle2 size={16} className="text-emerald-600" />) : (<AlertTriangle size={16} className="text-amber-600" />)}
-                      <span className={`font-black text-sm ${parsed.ok ? "text-emerald-700 dark:text-emerald-400" : "text-amber-700 dark:text-amber-400"}`}>
-                        {parsed.ok ? "تم استخراج البيانات" : "استخراج جزئي"}
-                      </span>
+              {items && items.map((it, i) => {
+                const p = it.parsed;
+                const c = checks[i];
+                const isRefOut = !!p.ref && p.type === "expense";
+                const tone = it.dup ? "bg-red-50 dark:bg-red-950/30" : p.ok ? "bg-emerald-50 dark:bg-emerald-950/30" : "bg-amber-50 dark:bg-amber-950/30";
+                return (
+                  <div key={i} className="space-y-2 pt-3 animate-fadeIn" style={{ borderTop: "1px solid var(--border-subtle)" }}>
+                    <div className={`p-3 rounded-lg ${tone}`}>
+                      <div className="flex items-center justify-between gap-2 mb-2">
+                        <div className="flex items-center gap-2">
+                          {it.dup ? (<AlertTriangle size={16} className="text-red-600" />) : p.ok ? (<CheckCircle2 size={16} className="text-emerald-600" />) : (<AlertTriangle size={16} className="text-amber-600" />)}
+                          <span className="font-black text-sm">
+                            {items.length > 1 ? `${i + 1} من ${items.length} · ` : ""}{it.dup ? "مكررة" : p.ok ? (isRefOut ? "تحويل صادر" : "تم استخراج البيانات") : "استخراج جزئي"}
+                          </span>
+                        </div>
+                        {it.dup && (
+                          <button type="button" className="text-[11px] font-black" style={{ color: it.include ? "var(--danger, #b91c1c)" : "var(--accent)" }}
+                            onClick={() => patch(i, { include: !it.include })}>{it.include ? "تخطي" : "احفظها برضه"}</button>
+                        )}
+                      </div>
+                      <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-xs">
+                        <div><span style={{ color: "var(--text-muted)" }}>المبلغ:</span>{" "}<strong className="money tabular">{p.amount ? fmt(p.amount) + " ج.م" : "—"}</strong></div>
+                        <div><span style={{ color: "var(--text-muted)" }}>النوع:</span>{" "}<strong>{p.type === "income" ? "دخل 💰" : "مصروف 💸"}</strong></div>
+                        <div><span style={{ color: "var(--text-muted)" }}>البنك:</span>{" "}<strong>{p.bank || "—"}</strong></div>
+                        <div><span style={{ color: "var(--text-muted)" }}>الوقت:</span>{" "}<strong>{p.time || "—"}</strong></div>
+                        {p.ref && (<div><span style={{ color: "var(--text-muted)" }}>المرجع:</span>{" "}<strong dir="ltr">#{p.ref}</strong></div>)}
+                        {p.accountRef && (<div><span style={{ color: "var(--text-muted)" }}>الحساب:</span>{" "}<strong dir="ltr">{p.accountRef}</strong></div>)}
+                        {!p.accountRef && (p.cardLabel || p.last4) && (<div><span style={{ color: "var(--text-muted)" }}>البطاقة:</span>{" "}<strong>{p.cardLabel || "••••" + p.last4}</strong></div>)}
+                        {p.availableLimit && (<div><span style={{ color: "var(--text-muted)" }}>المتاح:</span>{" "}<strong className="money tabular">{fmt(p.availableLimit)}</strong></div>)}
+                      </div>
+                      {it.dup && (
+                        <p className="text-[10px] mt-2 leading-relaxed font-bold" style={{ color: "var(--text-secondary)" }}>
+                          {it.dup.byRef ? "المرجع ده متسجل بالفعل" : "عملية مشابهة موجودة بالفعل"}: "{it.dup.label}". اتخطيت الرسالة دي تلقائياً.
+                        </p>
+                      )}
+                      {p.notes.length > 0 && (
+                        <div className="mt-2 pt-2 space-y-0.5" style={{ borderTop: "1px dashed var(--border-default)" }}>
+                          {p.notes.map((n, k) => (<p key={k} className="text-[10px] leading-relaxed" style={{ color: "var(--text-secondary)" }}>• {n}</p>))}
+                        </div>
+                      )}
                     </div>
-                    <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-xs">
-                      <div><span style={{ color: "var(--text-muted)" }}>المبلغ:</span>{" "}<strong className="money tabular">{parsed.amount ? fmt(parsed.amount) + " ج.م" : "—"}</strong></div>
-                      <div><span style={{ color: "var(--text-muted)" }}>النوع:</span>{" "}<strong>{parsed.type === "income" ? "دخل 💰" : "مصروف 💸"}</strong></div>
-                      <div><span style={{ color: "var(--text-muted)" }}>البنك:</span>{" "}<strong>{parsed.bank || "—"}</strong></div>
-                      <div><span style={{ color: "var(--text-muted)" }}>البطاقة:</span>{" "}<strong>{parsed.cardLabel || (parsed.last4 ? "••••" + parsed.last4 : "—")}</strong></div>
-                      <div><span style={{ color: "var(--text-muted)" }}>الوقت:</span>{" "}<strong>{parsed.time || "—"}</strong></div>
-                      {parsed.availableLimit && (<div><span style={{ color: "var(--text-muted)" }}>المتاح:</span>{" "}<strong className="money tabular">{fmt(parsed.availableLimit)}</strong></div>)}
-                    </div>
-                    {parsed.notes.length > 0 && (
-                      <div className="mt-2 pt-2 space-y-0.5" style={{ borderTop: "1px dashed var(--border-default)" }}>
-                        {parsed.notes.map((n, i) => (<p key={i} className="text-[10px] leading-relaxed" style={{ color: "var(--text-secondary)" }}>• {n}</p>))}
+                    {it.include && (
+                      <div className="space-y-2">
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            {label("التاريخ (راجعه)")}
+                            <SafeDateInput className="input-field text-xs py-2" value={it.date} onChange={(v) => patch(i, { date: v })} />
+                          </div>
+                          <div>
+                            {label("المبلغ (راجعه) *")}
+                            <input type="text" inputMode="decimal" className="input-field input-num text-base text-center py-2" style={{ color: "var(--accent)" }}
+                              value={it.amount} onChange={(e) => patch(i, { amount: e.target.value })} placeholder="0.00" />
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            {label("الفئة *")}
+                            <PickerSelect className="input-field text-xs py-2" value={it.category} onChange={(e) => patch(i, { category: e.target.value })}>
+                              <option value="">اختر...</option>
+                              {Object.entries(CATEGORY_GROUPS[p.type]).map(([g, list]) => (
+                                <optgroup key={g} label={g}>{list.map((cat) => (<option key={cat} value={cat}>{cat}</option>))}</optgroup>
+                              ))}
+                            </PickerSelect>
+                          </div>
+                          <div>
+                            {label(it.unknownAccount && !it.method ? "اختار الحساب * (مش معروف)" : "الحساب / طريقة الدفع")}
+                            <PickerSelect className="input-field text-xs py-2" value={it.method} onChange={(e) => patch(i, { method: e.target.value })}>
+                              <option value="">اختر الحساب...</option>
+                              {PAYMENT_METHODS.map((m) => (<option key={m.id} value={m.id}>{m.label}</option>))}
+                            </PickerSelect>
+                          </div>
+                        </div>
+                        {it.unknownAccount && p.accountRef && (
+                          <label className="flex items-center gap-2 text-[11px] font-bold cursor-pointer" style={{ color: "var(--text-muted)" }}>
+                            <input type="checkbox" checked={it.remember} disabled={!it.method} onChange={(e) => patch(i, { remember: e.target.checked })} />
+                            افتكر الحساب {p.accountRef} للمرة الجاية
+                          </label>
+                        )}
+                        {p.ref && (
+                          <div className="grid grid-cols-2 gap-2">
+                            <div>
+                              {label(p.type === "income" ? "من (اختياري)" : "إلى (اختياري)")}
+                              <input type="text" className="input-field text-xs py-2" value={it.recipient} onChange={(e) => patch(i, { recipient: e.target.value })} placeholder="اسم المستلم" />
+                            </div>
+                            {isRefOut && (
+                              <div>
+                                {label("رسوم التحويل")}
+                                <input type="text" inputMode="decimal" className="input-field input-num text-sm text-center py-2" value={it.fee} onChange={(e) => patch(i, { fee: e.target.value })} placeholder="0" />
+                              </div>
+                            )}
+                          </div>
+                        )}
+                        {isRefOut && c && c.suggestedFee !== null && c.suggestedFee > 0 && String(c.suggestedFee) === String(it.fee) && (
+                          <p className="text-[10px]" style={{ color: "var(--text-secondary)" }}>الرسوم اتحسبت من فرق الرصيد: {fmt(c.prev)} − {fmt(parseNumberInput(it.amount))} − {fmt(c.smsBalance)} = {fmt(c.suggestedFee)}</p>
+                        )}
+                        {c && (
+                          <div className={`p-2.5 rounded-lg text-[11px] leading-relaxed ${c.match ? "bg-blue-50 dark:bg-blue-950/30" : "bg-amber-50 dark:bg-amber-950/30"}`}>
+                            {c.match ? (
+                              <span><strong>✔ مطابقة الرصيد:</strong> رصيد البنك {fmt(c.smsBalance)} = رصيد التطبيق بعد الحفظ {fmt(c.smsBalance)}</span>
+                            ) : (
+                              <span><strong>⚠️ الرصيد مختلف:</strong> رصيد البنك {fmt(c.smsBalance)} لكن التطبيق بعد الحفظ {fmt(Math.round((c.prev - parseNumberInput(it.amount) - parseNumberInput(it.fee)) * 100) / 100)}. الفرق {fmt(Math.abs(c.diff))}. ممكن يكون فيه حركة ناقصة أو معلّقة، راجع (مش مانع للحفظ). المقارنة بالصفوف المعتمدة بس.</span>
+                            )}
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
-                  <div>
-                    <label className="text-[11px] font-bold block mb-1" style={{ color: "var(--text-muted)" }}>التاريخ (راجعه وعدّله لو الرسالة قديمة) *</label>
-                    <SafeDateInput
-                      className="input-field text-xs py-2"
-                      value={manualDate}
-                      onChange={(v) => setManualDate(v)}
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[11px] font-bold block mb-1" style={{ color: "var(--text-muted)" }}>المبلغ (راجعه) *</label>
-                    <input
-                      type="text" inputMode="decimal"
-                      className="input-field input-num text-base text-center py-2.5"
-                      style={{ color: "var(--accent)" }}
-                      value={manualAmount} onChange={(e) => setManualAmount(e.target.value)} placeholder="0.00"
-                    />
-                  </div>
-                  <div className="grid grid-cols-2 gap-2">
-                    <div>
-                      <label className="text-[11px] font-bold block mb-1" style={{ color: "var(--text-muted)" }}>الفئة *</label>
-                      <PickerSelect className="input-field text-xs py-2" value={category} onChange={(e) => setCategory(e.target.value)}>
-                        <option value="">اختر...</option>
-                        {Object.entries(CATEGORY_GROUPS[parsed.type]).map(([g, items]) => (
-                          <optgroup key={g} label={g}>
-                            {items.map((c) => (<option key={c} value={c}>{c}</option>))}
-                          </optgroup>
-                        ))}
-                      </PickerSelect>
-                    </div>
-                    <div>
-                      <label className="text-[11px] font-bold block mb-1" style={{ color: "var(--text-muted)" }}>طريقة الدفع</label>
-                      <PickerSelect className="input-field text-xs py-2" value={method} onChange={(e) => setMethod(e.target.value)}>
-                        {PAYMENT_METHODS.map((m) => (<option key={m.id} value={m.id}>{m.label}</option>))}
-                      </PickerSelect>
-                    </div>
-                  </div>
+                );
+              })}
+              {items && items.length > 0 && (
+                <div className="space-y-2 pt-1">
                   <label className="flex items-center gap-2 text-[11px] font-bold cursor-pointer" style={{ color: "var(--text-muted)" }}>
-                    <input type="checkbox" checked={markPaid} onChange={(e) => setMarkPaid(e.target.checked)} />
-                    العملية اتنفذت فعلاً في البنك (سجّلها معتمدة)
+                    <input type="checkbox" checked={approve} onChange={(e) => setApprove(e.target.checked)} />
+                    اعتمد الصفوف (الرسالة تأكيد من البنك){!approve && <span style={{ color: "var(--warning, #b45309)" }}> — مش معلّم: هتتحفظ معلّقة للمراجعة</span>}
                   </label>
-                  <button type="button" onClick={handleSave} disabled={!manualAmount || !category} className="btn btn-primary w-full py-2.5 text-sm">
-                    <Save size={14} /> {markPaid ? "حفظ" : "حفظ كمعلق"}
+                  <button type="button" onClick={handleSave} disabled={!(items || []).some((it) => it.include)} className="btn btn-primary w-full py-2.5 text-sm">
+                    <Save size={14} /> {approve ? "حفظ" : "حفظ كمعلّق"} ({saveCount} {saveCount > 2 ? "صفوف" : "صف"})
                   </button>
                 </div>
               )}
@@ -17529,6 +17701,11 @@ const canSubmit = parsedAmount > 0 && selectedCard && (
           case "SET_IS_LOCKED": return { ...state, isLocked: action.payload };
           case "SET_PIN_CHANGE_OPEN": return { ...state, isPinChangeOpen: action.payload };
           case "SET_SMS_MODAL_OPEN": return { ...state, isSmsModalOpen: action.payload };
+          case "SET_SMS_ACCOUNT_ALIAS": {
+            const { ref, method } = action.payload || {};
+            if (!ref || !method) return state;
+            return { ...state, data: { ...state.data, smsAccountAliases: { ...(state.data.smsAccountAliases || {}), [ref]: method } } };
+          }
           case "SET_PENDING_CLOSE_MODAL": return { ...state, pendingCloseModal: action.payload };
           case "SET_SIDEBAR_OPEN": return { ...state, isSidebarOpen: action.payload };
           case "SET_QUICK_TRANSFER_MODAL_OPEN": return { ...state, isQuickTransferModalOpen: action.payload };
