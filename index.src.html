@@ -4681,6 +4681,82 @@ const getCycleRange = (card, cycleKey) => {
         return out;
       };
 
+      // SYNC_MERGE_START
+      // دمج ثلاثي على مستوى الحقل لكل حقول الدوكيومنت (ما عدا الحركات والميزانيات اللي ليها دمج خاص).
+      // base = آخر نسخة استلمها الجهاز من السحابة، local = اللي على الجهاز، remote = اللي على السحابة وقت الحفظ.
+      // لو الجهاز ما غيّرش الحقل ← ناخد السحابة. لو السحابة ما اتغيرتش ← ناخد المحلي. لو الاتنين اتغيروا ← ندمج بالـ id، والسحابة لها الأولوية عند نفس القيد.
+      const SYNC_HANDLED_KEYS = new Set(["transactions", "deletedTxIds", "deleteRequests", "budgets", "__budgetsUpdatedAt"]);
+      const SYNC_APPEND_ONLY_KEYS = new Set(["auditLog", "deletedTxArchive"]);
+      const syncStable = (v) => {
+        if (v === undefined) return "u";
+        if (v === null || typeof v !== "object") return JSON.stringify(v);
+        if (Array.isArray(v)) return "[" + v.map(syncStable).join(",") + "]";
+        return "{" + Object.keys(v).sort().filter((k) => v[k] !== undefined).map((k) => JSON.stringify(k) + ":" + syncStable(v[k])).join(",") + "}";
+      };
+      const syncEq = (a, b) => syncStable(a) === syncStable(b);
+      const syncIsObj = (v) => v && typeof v === "object" && !Array.isArray(v);
+      const syncItemKey = (it) => (it && typeof it === "object" && it.id !== undefined && it.id !== null ? "id:" + it.id : "j:" + syncStable(it));
+      const syncStamp = (it) => { const t = Date.parse((it && it.updatedAt) || ""); return isNaN(t) ? 0 : t; };
+      const syncMergeList = (b, l, r, appendOnly) => {
+        const bm = new Map(), lm = new Map(), rm = new Map();
+        (b || []).forEach((it) => bm.set(syncItemKey(it), it));
+        (l || []).forEach((it) => lm.set(syncItemKey(it), it));
+        (r || []).forEach((it) => rm.set(syncItemKey(it), it));
+        const out = [];
+        const seen = new Set();
+        const take = (k) => {
+          if (seen.has(k)) return;
+          seen.add(k);
+          const bi = bm.get(k), li = lm.get(k), ri = rm.get(k);
+          const inB = bm.has(k), inL = lm.has(k), inR = rm.has(k);
+          if (inL && inR) {
+            if (syncEq(li, ri)) out.push(ri);
+            else if (inB && syncEq(li, bi)) out.push(ri);
+            else if (inB && syncEq(ri, bi)) out.push(li);
+            else out.push(syncStamp(li) > syncStamp(ri) && syncStamp(ri) > 0 ? li : ri);
+          } else if (inL) {
+            if (appendOnly || !inB || !syncEq(li, bi)) out.push(li); // محلي جديد، أو متعدل بعد ما السحابة حذفته
+          } else if (inR) {
+            if (appendOnly || !inB || !syncEq(ri, bi)) out.push(ri); // سحابة جديد، أو متعدل بعد ما الجهاز حذفه
+          }
+        };
+        rm.forEach((_, k) => take(k));
+        lm.forEach((_, k) => take(k));
+        return out;
+      };
+      const syncMerge3 = (b, l, r, key) => {
+        if (syncEq(l, r)) return r;
+        if (syncEq(l, b)) return r;
+        if (syncEq(r, b)) return l;
+        if (key === "materializedRecurring" && syncIsObj(l) && syncIsObj(r)) {
+          const out = { ...r };
+          Object.keys(l).forEach((k) => { if (l[k] === "deleted" || out[k] === undefined) out[k] = l[k]; });
+          return out;
+        }
+        if (Array.isArray(l) && Array.isArray(r)) return syncMergeList(Array.isArray(b) ? b : [], l, r, SYNC_APPEND_ONLY_KEYS.has(key));
+        if (syncIsObj(l) && syncIsObj(r)) {
+          const bb = syncIsObj(b) ? b : {};
+          const out = { ...r };
+          Object.keys({ ...l, ...r }).forEach((k) => {
+            const v = syncMerge3(bb[k], l[k], r[k], key === "materializedRecurring" ? key : undefined);
+            if (v === undefined) delete out[k]; else out[k] = v;
+          });
+          return out;
+        }
+        return r; // تعارض على قيمة بسيطة: السحابة لها الأولوية
+      };
+      const mergeCloudFields = (base, local, remote) => {
+        const out = {};
+        if (!base || !local || !remote) return out;
+        Object.keys({ ...local, ...remote }).forEach((k) => {
+          if (SYNC_HANDLED_KEYS.has(k) || k.indexOf("__") === 0) return;
+          const v = syncMerge3(base[k], local[k], remote[k], k);
+          if (v !== undefined) out[k] = v;
+        });
+        return out;
+      };
+      // SYNC_MERGE_END
+
       const migrateData = (parsed) => {
         if (!parsed) return parsed;
 
@@ -18243,6 +18319,7 @@ const handleToggleAutoReminders = useCallback((v) => {
         const processingTimeoutRef = useRef(null);
         const saveLockRef = useRef(false);
         const lastRemoteRef = useRef(null);
+        const syncBaseRef = useRef(null); // آخر نسخة استلمناها من السحابة (أساس الدمج الثلاثي)
         const lastMaterializeRef = useRef("");
         const isSavingRef = useRef(false);
         const hasReceivedInitialSnapshot = useRef(false);
@@ -18429,6 +18506,10 @@ const handleToggleAutoReminders = useCallback((v) => {
                         if (remoteBudAt > budgetsStampRef.current) budgetsStampRef.current = remoteBudAt;
                       }
                     }
+                    // دمج باقي الحقول (المتكرر، الأرشيف، الأقساط، الحسابات...) بدل ما نكتب نسخة قديمة فوق تعديل اتعمل على السحابة
+                    try {
+                      Object.assign(finalData, mergeCloudFields(syncBaseRef.current, newData, migrateData(remote)));
+                    } catch (mergeErr) { console.warn("[daftari] field merge failed, keeping local fields:", mergeErr); }
                     // نفس بروتوكول تطبيق العيلة لاكتشاف التعارض
                     finalData.__docVersion = Number(remote.__docVersion || 0) + 1;
                     finalData.__lastWriteAt = Date.now();
@@ -18609,11 +18690,33 @@ const handleToggleAutoReminders = useCallback((v) => {
                   setTimeout(() => queueCloudSave(migrated, { silent: true }), 500);
                 }
 
+                // دمج ثلاثي لباقي الحقول: اللي الجهاز ما غيّرهوش ياخد نسخة السحابة، واللي غيّره ما يتمسحش
+                const syncBase = syncBaseRef.current;
+                const syncLocal = dataRef.current;
+                const syncRemoteView = migrated;
+                syncBaseRef.current = safeClone(migrateData(raw));
+                let syncChanged = false;
+                if (syncBase && syncLocal && !isFirstServerData) {
+                  try {
+                    const mf = mergeCloudFields(syncBase, syncLocal, syncRemoteView);
+                    const mergedMigrated = { ...migrated };
+                    Object.keys(mf).forEach((k) => { mergedMigrated[k] = mf[k]; });
+                    const stripTx = (o) => { const c = { ...o }; delete c.transactions; Object.keys(c).forEach((k) => { if (k.indexOf("__") === 0) delete c[k]; }); return syncStable(c); };
+                    const differsFromLocal = stripTx(mergedMigrated) !== stripTx(syncLocal);
+                    const differsFromCloud = stripTx(mergedMigrated) !== stripTx(migrated);
+                    migrated = mergedMigrated;
+                    syncChanged = differsFromLocal;
+                    if (differsFromCloud && !softDeletedFixed && localOnlyToUpload.length === 0) {
+                      setTimeout(() => queueCloudSave(mergedMigrated, { silent: true }), 500);
+                    }
+                  } catch (mergeErr) { console.warn("[daftari] snapshot field merge failed:", mergeErr); }
+                }
+
                 const incoming = JSON.stringify(migrated);
                 const localTxHash = (currentTxRef.current || []).map((t) => `${t.id}:${t.status}:${t.amount}`).join("|");
                 const remoteTxHash = (migrated.transactions || []).map((t) => `${t.id}:${t.status}:${t.amount}`).join("|");
 
-                if (localTxHash === remoteTxHash && !isFirstServerData) return;
+                if (localTxHash === remoteTxHash && !isFirstServerData && !syncChanged) return;
                 lastRemoteRef.current = incoming;
 
                 if (raw.budgets && typeof raw.budgets === "object") {
