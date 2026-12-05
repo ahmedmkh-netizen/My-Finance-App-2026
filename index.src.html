@@ -3773,7 +3773,10 @@ function getSunTimes(date, lat, lng, fajrAngle, ishaAngle) {
         const effMonths = plan.months - advanceCount;
 
         const remainingAmount = Math.max(0, financedTotal - paidAmount);
-        const remainingMonths = Math.max(0, effMonths - monthsElapsed);
+        // عدد الأقساط المتبقية يتحسب من المبلغ المتبقي مش من الجدول، عشان الدفعات المقدمة ما تتسجلش كلها
+        const remainingMonths = monthlyAmount > 0
+          ? Math.max(0, Math.ceil((financedTotal - paidAmount) / monthlyAmount - 0.01))
+          : Math.max(0, effMonths - monthsElapsed);
         const progressPct = financedTotal > 0
           ? (paidAmount / financedTotal) * 100
           : 0;
@@ -13083,7 +13086,7 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
                       </div>
                       <div className="flex justify-between text-[9px] mt-1" style={{ color: "var(--text-muted)" }}>
                         <span>المتبقي: <strong className="money tabular">{fmt(plan.remainingAmount)}</strong> ج.م</span>
-                        <span><strong className="money tabular">{plan.monthsElapsed}/{plan.months}</strong> شهر</span>
+                        <span>باقي <strong className="money tabular">{plan.remainingMonths}</strong> من {plan.months} شهر</span>
                       </div>
                     </div>
                   );
