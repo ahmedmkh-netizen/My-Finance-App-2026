@@ -3390,7 +3390,27 @@ function getSunTimes(date, lat, lng, fajrAngle, ishaAngle) {
         VOID: "void",
       };
 
-      const classifyFlow = (t) => {
+      /* تحويل داخلي = لازم يكون له طرف داخل (دخل) بنفس linkedTransferId جنب طرف الخروج.
+         لو التحويل ملوش طرف داخل (زي تحويل لشخص أو مصاريف عزاء) بيتصنّف حسب تصنيفه ويظهر في المصاريف. */
+      const _transferIndexCache = new WeakMap();
+      const getInternalTransferIds = (allTxs) => {
+        if (!Array.isArray(allTxs)) return null;
+        let idx = _transferIndexCache.get(allTxs);
+        if (idx && idx.len === allTxs.length) return idx.ids;
+        const g = {};
+        allTxs.forEach((x) => {
+          if (!x || !x.linkedTransferId) return;
+          const e = g[x.linkedTransferId] || (g[x.linkedTransferId] = { inn: false, out: false });
+          if (x.transferDirection === "fee") return;
+          if (x.transferDirection === "in" || x.type === "income") e.inn = true;
+          else e.out = true;
+        });
+        const ids = new Set(Object.keys(g).filter((k) => g[k].inn && g[k].out));
+        _transferIndexCache.set(allTxs, { len: allTxs.length, ids });
+        return ids;
+      };
+
+      const classifyFlow = (t, allTxs) => {
         if (!t) return FLOW.VOID;
         if (t.status === "void" || t.source === "void") return FLOW.VOID;
         if (isCarryoverMarker(t)) return FLOW.CARRYOVER_MARKER;
@@ -3430,11 +3450,12 @@ function getSunTimes(date, lat, lng, fajrAngle, ishaAngle) {
         ) return FLOW.LOAN_INSTALLMENT;
 
         if (t.source === "reconciliation") return FLOW.RECONCILIATION;
-        if (t.linkedTransferId) {
+        const internalIds = t.linkedTransferId ? getInternalTransferIds(allTxs) : null;
+        if (t.linkedTransferId && (!internalIds || internalIds.has(t.linkedTransferId))) {
           if (t.transferDirection === "in") return FLOW.TRANSFER_IN;
           return FLOW.TRANSFER_OUT;
         }
-        if (t.source === "external-transfer") return FLOW.TRANSFER_OUT;
+        if (t.source === "external-transfer" && !internalIds) return FLOW.TRANSFER_OUT;
         if (t.source === "carryover" && t.status !== "paid") return FLOW.VOID;
         if (t.source === "payment-console") {
           return t.linkedCardId ? FLOW.CARD_PAYMENT : FLOW.LOAN_INSTALLMENT;
@@ -3469,7 +3490,7 @@ function getSunTimes(date, lat, lng, fajrAngle, ishaAngle) {
         const acc = { paid: emptyBucket(), pending: emptyBucket() };
 
         monthTxs.forEach((t) => {
-          const kind = classifyFlow(t);
+          const kind = classifyFlow(t, transactions);
           if (kind === FLOW.VOID || kind === FLOW.CARRYOVER_MARKER) return;
           const bucket = t.status === "paid" ? acc.paid : acc.pending;
           const amt = safeNumber(t.amount);
@@ -14326,7 +14347,7 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
         const events = [];
         txs.forEach((t) => {
           if (t.status !== "pending" || !accts[t.method]) return;
-          const f = classifyFlow(t);
+          const f = classifyFlow(t, txs);
           if (f !== FLOW.INCOME && f !== FLOW.LOAN_INSTALLMENT && f !== FLOW.TRANSFER_IN && f !== FLOW.TRANSFER_OUT) return;
           const d = parseISODate(t.date); if (!d) return;
           const when = d < today ? todayStr : t.date;
@@ -14337,8 +14358,8 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
         Object.keys(accts).forEach((acc) => {
           for (let i = 0; i < months; i++) {
             const { year, month } = addMonthsToYM(selectedYear, selectedMonth, i);
-            const avg = computeMonthlyAverage(txs, selectedYear, selectedMonth, 3, (t) => t.method === acc && classifyFlow(t) === FLOW.CASH_EXPENSE);
-            const monthTxs = txs.filter((t) => t.month === month && (t.year || 2026) === year && t.method === acc && classifyFlow(t) === FLOW.CASH_EXPENSE);
+            const avg = computeMonthlyAverage(txs, selectedYear, selectedMonth, 3, (t) => t.method === acc && classifyFlow(t, txs) === FLOW.CASH_EXPENSE);
+            const monthTxs = txs.filter((t) => t.month === month && (t.year || 2026) === year && t.method === acc && classifyFlow(t, txs) === FLOW.CASH_EXPENSE);
             const planned = monthTxs.filter((t) => t.status === "pending").reduce((s, t) => s + safeNumber(t.amount), 0);
             const paidNow = i === 0 ? monthTxs.filter((t) => t.status === "paid").reduce((s, t) => s + safeNumber(t.amount), 0) : 0;
             const amt = Math.max(planned, avg - paidNow);
@@ -14391,8 +14412,8 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
           .reduce((sum, t) => sum + safeNumber(t.amount), 0);
 
         const autoAverages = useMemo(() => {
-          const cardPay = computeMonthlyAverage(transactions, selectedYear, selectedMonth, 3, (t) => classifyFlow(t) === FLOW.CARD_PAYMENT || classifyFlow(t) === FLOW.LOAN_INSTALLMENT);
-          const cardSpend = computeMonthlyAverage(transactions, selectedYear, selectedMonth, 3, (t) => classifyFlow(t) === FLOW.CARD_SPENDING);
+          const cardPay = computeMonthlyAverage(transactions, selectedYear, selectedMonth, 3, (t) => classifyFlow(t, transactions) === FLOW.CARD_PAYMENT || classifyFlow(t, transactions) === FLOW.LOAN_INSTALLMENT);
+          const cardSpend = computeMonthlyAverage(transactions, selectedYear, selectedMonth, 3, (t) => classifyFlow(t, transactions) === FLOW.CARD_SPENDING);
           let hSum = 0, hCnt = 0;
           for (let b = 1; b <= 3; b++) {
             const { year: hy, month: hm } = addMonthsToYM(selectedYear, selectedMonth, -b);
@@ -14400,8 +14421,8 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
             if (v > 0.01) { hSum += v; hCnt++; }
           }
           const hanyPurchase = hCnt > 0 ? hSum / hCnt : 0;
-          const hanySettle = computeMonthlyAverage(transactions, selectedYear, selectedMonth, 3, (t) => classifyFlow(t) === FLOW.HANY_SETTLE);
-          const cashExp = computeMonthlyAverage(transactions, selectedYear, selectedMonth, 3, (t) => classifyFlow(t) === FLOW.CASH_EXPENSE);
+          const hanySettle = computeMonthlyAverage(transactions, selectedYear, selectedMonth, 3, (t) => classifyFlow(t, transactions) === FLOW.HANY_SETTLE);
+          const cashExp = computeMonthlyAverage(transactions, selectedYear, selectedMonth, 3, (t) => classifyFlow(t, transactions) === FLOW.CASH_EXPENSE);
           return { payment: Math.round(cardPay), spending: Math.round(cardSpend), cashExpense: Math.round(cashExp), hanyPurchase: Math.round(hanyPurchase), hanySettle: Math.round(hanySettle) };
         }, [transactions, selectedYear, selectedMonth]);
 
@@ -14485,7 +14506,7 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
             if (i === 0) {
               const futurePaidTxs = flows.monthTxs.filter((t) => t.status === "paid" && t.date > todayISO && !isCarryoverMarker(t));
               const futurePaidFlows = futurePaidTxs.reduce((acc, t) => {
-                const kind = classifyFlow(t);
+                const kind = classifyFlow(t, transactions);
                 const amt = safeNumber(t.amount);
                 if (kind === FLOW.INCOME) acc.income += amt;
                 if (kind === FLOW.CASH_EXPENSE) acc.cashExpense += amt;
