@@ -12,7 +12,7 @@ module.exports = function (srcPath) {
   };
   const names = [
     "PAYMENT_METHODS_WITHOUT_ACCOUNT", "ACCOUNT_KEYS", "toPiasters", "fromPiasters",
-    "isHanyRefund", "hasCashEffect",
+    "isHanyRefund", "hasCashEffect", "isInflowTx",
     "getAccountInitialDate", "getAccountInitialBalance", "DEFAULT_ACCOUNTS",
     "_balanceCache", "_balanceCacheKey", "computeBalancesAsOf", "computeHanyPayable", "computeReceivables", "computeProjection",
   ];
