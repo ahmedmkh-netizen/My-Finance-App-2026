@@ -19,5 +19,5 @@ ok(normalizeCategory(NEW) === NEW, "الاسم الجديد بيفضل زي ما
 ok(CATALOG.filter((c) => c.label === NEW).length === 1, "التصنيف الجديد موجود مرة واحدة في الكتالوج");
 ok(CATALOG.every((c) => c.label !== "المرافق والخدمات – بولاق"), "التصنيف الفاضي القديم اتشال من الكتالوج");
 ok(CATALOG.every((c) => c.label !== "كهرباء / نت / مياه (صفط)"), "اسم صفط مش موجود في الكتالوج");
-ok(CATALOG.some((c) => c.label === "المرافق والخدمات – العبور"), "تصنيف العبور القديم ما اتلمسش");
+ok(normalizeCategory("المرافق والخدمات – العبور") === "كهرباء / نت / مياه (العبور)", "العبور القديم بقى alias للعبور الأساسي (اتدمج في PR التنضيف)");
 if (failed) { console.log("\n" + failed + " FAILED"); process.exit(1); } else console.log("\nall passed");
