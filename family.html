@@ -2928,6 +2928,86 @@ function initCatalogDoc(){
 /* ═══════════════════════════════════════════════════════════════
    CATALOG SYNC
    ═══════════════════════════════════════════════════════════════ */
+/* ═══════════════════════════════════════════════════════════════
+   ✨ v9.1: تنضيف كتالوج المحل (idempotent)
+   بيدمج ويسمّي ويعيد توزيع الأصناف وينضّف الأسعار اللي مالهاش صنف،
+   على أي كتالوج جاي من السحابة. مفيش كتابة على فايرستور من هنا.
+   ═══════════════════════════════════════════════════════════════ */
+var CATALOG_LABEL_RENAME = { desserts: 'تحلية' };                 /* حلويات مُعلبة → تحلية */
+var CATALOG_MERGE_INTO = { frozen: 'cheeses' };                    /* مجمدات → أجبان */
+var CATALOG_DROP_EMPTY = ['cat_1792778382443', 'cleaning'];        /* كادبري، منظفات وعناية */
+var CATALOG_DROP_EMPTY_LABELS = ['كادبري', 'منظفات وعناية'];
+var CATALOG_ITEM_SPELLING = {                                      /* توحيد إملاء الموزاريلا */
+  'جبنة موتزاريلا': 'جبنة موزاريلا',
+  'جبنة موتزاريلا نص كيلو': 'جبنة موزاريلا نص كيلو',
+  'جبنة موتزاريلا ربع كيلو': 'جبنة موزاريلا ربع كيلو'
+};
+var CATALOG_ITEM_MOVE = {                                          /* أصناف إضافية → تصنيفاتها */
+  'LM': 'smokes', 'نكست': 'smokes',
+  'ميرندا': 'drinks', 'عصير جهينة': 'drinks', 'عصير بيتي': 'drinks',
+  'بسكويت 5': 'sweets', 'بسكويت 10': 'sweets', 'بسكويت 15': 'sweets',
+  'ويفر': 'sweets', 'كيك 5': 'sweets', 'كيك 10': 'sweets', 'كيك 15': 'sweets',
+  'هوهوز': 'sweets', 'مولتو 5': 'sweets', 'مولتو 10': 'sweets', 'مولتو 15': 'sweets',
+  'لبن نيدو': 'dairy', 'مناديل': 'basics'
+};
+
+function cleanupCatalog(){
+  /* 1) توحيد الإملاء جوه كل تصنيف */
+  Object.keys(CATEGORIES).forEach(function(k){
+    var cat = CATEGORIES[k]; if(!cat || !Array.isArray(cat.items)) return;
+    var seen = {};
+    cat.items = cat.items.map(function(it){
+      return CATALOG_ITEM_SPELLING[it] || it;
+    }).filter(function(it){
+      if(seen[it]) return false; seen[it] = true; return true;
+    });
+  });
+  /* 2) توزيع أصناف «أصناف إضافية» على تصنيفاتها */
+  Object.keys(CATEGORIES).forEach(function(src){
+    var cat = CATEGORIES[src]; if(!cat || !Array.isArray(cat.items)) return;
+    var rest = [];
+    cat.items.forEach(function(it){
+      var to = CATALOG_ITEM_MOVE[it];
+      if(to && to !== src && CATEGORIES[to] && Array.isArray(CATEGORIES[to].items)){
+        if(CATEGORIES[to].items.indexOf(it) < 0) CATEGORIES[to].items.push(it);
+      } else rest.push(it);
+    });
+    cat.items = rest;
+  });
+  /* 3) دمج «مجمدات» في «أجبان» */
+  Object.keys(CATALOG_MERGE_INTO).forEach(function(src){
+    var target = CATALOG_MERGE_INTO[src];
+    if(!CATEGORIES[src]) return;
+    if(!CATEGORIES[target]) return;
+    (CATEGORIES[src].items || []).forEach(function(it){
+      if(CATEGORIES[target].items.indexOf(it) < 0) CATEGORIES[target].items.push(it);
+    });
+    delete CATEGORIES[src];
+  });
+  /* 4) أسماء التصنيفات */
+  Object.keys(CATALOG_LABEL_RENAME).forEach(function(k){
+    if(CATEGORIES[k]) CATEGORIES[k].label = CATALOG_LABEL_RENAME[k];
+  });
+  /* 5) شيل التصنيفات الفاضية المعروفة */
+  Object.keys(CATEGORIES).forEach(function(k){
+    var cat = CATEGORIES[k]; if(!cat) return;
+    var empty = !cat.items || cat.items.length === 0;
+    var listed = CATALOG_DROP_EMPTY.indexOf(k) >= 0 || CATALOG_DROP_EMPTY_LABELS.indexOf(cat.label) >= 0;
+    /* «أصناف إضافية» بتتشال لو فضيت بعد التوزيع */
+    var emptiedByMove = (k === 'extra') && empty;
+    if(empty && (listed || emptiedByMove)) delete CATEGORIES[k];
+  });
+  /* 6) تنضيف الأسعار واللوجوهات اللي مالهاش صنف في أي تصنيف */
+  var alive = {};
+  Object.keys(CATEGORIES).forEach(function(k){
+    (CATEGORIES[k].items || []).forEach(function(it){ alive[it] = true; });
+  });
+  Object.keys(ITEM_PRICES).forEach(function(it){ if(!alive[it]) delete ITEM_PRICES[it]; });
+  Object.keys(ITEM_LOGOS).forEach(function(it){ if(!alive[it]) delete ITEM_LOGOS[it]; });
+  /* لو التصنيف المختار اتشال، ارجع لأول تصنيف */
+  if(!CATEGORIES[selectedCategory]) selectedCategory = Object.keys(CATEGORIES)[0] || '';
+}
+
 function applyCatalogData(data){
   if(!data) return;
   if(data.categories && typeof data.categories === 'object'){
@@ -2948,6 +3028,7 @@ function applyCatalogData(data){
     try{ updateRamadanCountdown(); updateRamadanAdminInfo(); }catch(e){}
   }
   if(data.updatedAt) catalogLastSync = data.updatedAt;
+  cleanupCatalog();
 }
 
 function loadCatalogFromFirestore(){
