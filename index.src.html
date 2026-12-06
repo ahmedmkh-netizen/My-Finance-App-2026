@@ -2848,6 +2848,16 @@ function getSunTimes(date, lat, lng, fajrAngle, ishaAngle) {
         return `${v}_${accHash}_${asOf}`;
       };
 
+      /* اتجاه الحركة على الحساب: الدخل داخل والمصروف خارج.
+         قبل كده كان بيعتمد على subType === "deposit"، فصفوف «سداد سلفة» (type income و subType advance-settle)
+         كانت بتتخصم من الرصيد بدل ما تتضاف. أي صف نوعه مش income/expense بيرجع للـsubType زي الأول. */
+      const isInflowTx = (t) => {
+        if (!t) return false;
+        if (t.type === "income") return true;
+        if (t.type === "expense") return false;
+        return t.subType === "deposit";
+      };
+
       const computeBalancesAsOf = (data, asOfDate = null) => {
         const cacheKey = _balanceCacheKey(data, asOfDate);
         if (_balanceCache.has(cacheKey)) return _balanceCache.get(cacheKey);
@@ -2872,7 +2882,7 @@ function getSunTimes(date, lat, lng, fajrAngle, ishaAngle) {
           if (!d) return;
           const dTs = dayStart(d).getTime();
           const anchor = anchorTs[method];
-          const signedP = t.subType === "deposit" ? toPiasters(t.amount) : -toPiasters(t.amount);
+          const signedP = isInflowTx(t) ? toPiasters(t.amount) : -toPiasters(t.amount);
 
           if (upper >= anchor) {
             if (dTs >= anchor && dTs <= upper) result[method] += signedP;
@@ -3618,7 +3628,7 @@ function getSunTimes(date, lat, lng, fajrAngle, ishaAngle) {
           .map((t) => {
             const a = toPiasters(t.amount);
             const prevBalP = balP;
-            balP += t.subType === "deposit" ? a : -a;
+            balP += isInflowTx(t) ? a : -a;
             return {
               ...t,
               runningBalance: fromPiasters(balP),
@@ -12106,8 +12116,8 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
 
         const filteredLedger = useMemo(
           () => validatedLedger.filter((i) => {
-            if (filter === "deposit" && i.subType !== "deposit") return false;
-            if (filter === "withdrawal" && i.subType !== "withdrawal") return false;
+            if (filter === "deposit" && !isInflowTx(i)) return false;
+            if (filter === "withdrawal" && isInflowTx(i)) return false;
             if (dateFilter && !(i.date || "").includes(dateFilter)) return false;
             return true;
           }),
@@ -12115,7 +12125,7 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
         );
 
         const stats = useMemo(() => ({
-          deposits: validatedLedger.filter((t) => t.subType === "deposit").reduce((s, t) => s + t.amount, 0),
+          deposits: validatedLedger.filter((t) => isInflowTx(t)).reduce((s, t) => s + t.amount, 0),
           withdrawals: validatedLedger.filter((t) => t.subType === "withdrawal").reduce((s, t) => s + t.amount, 0),
           currentBalance: safeNumber(liveBalance),
         }), [validatedLedger, liveBalance]);
@@ -12242,8 +12252,8 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
                               <td className="p-2.5 font-bold text-xs">
                                 {t.description} <FamilyBadge tx={t} /> <CardPaymentBadge tx={t} /> <HanySettleBadge tx={t} />
                               </td>
-                              <td className={`p-2.5 text-left font-black text-xs money tabular ${t.subType === "deposit" ? "text-emerald-600" : "text-red-500"}`}>
-                                {t.subType === "deposit" ? "+" : "-"}{mask(t.amount)}
+                              <td className={`p-2.5 text-left font-black text-xs money tabular ${isInflowTx(t) ? "text-emerald-600" : "text-red-500"}`}>
+                                {isInflowTx(t) ? "+" : "-"}{mask(t.amount)}
                               </td>
                               <td className="p-2.5 text-left font-bold text-[11px] money tabular" style={{ color: "var(--text-secondary)" }}>{mask(t.runningBalance)}</td>
                             </tr>
