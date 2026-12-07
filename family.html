@@ -2933,6 +2933,7 @@ function initCatalogDoc(){
    بيدمج ويسمّي ويعيد توزيع الأصناف وينضّف الأسعار اللي مالهاش صنف،
    على أي كتالوج جاي من السحابة. مفيش كتابة على فايرستور من هنا.
    ═══════════════════════════════════════════════════════════════ */
+var CATALOG_ORPHAN_PRICES = [];                                  /* أسعار أصنافها مش في أي تصنيف — للمعلومة بس، مفيش مسح */
 var CATALOG_LABEL_RENAME = { desserts: 'تحلية' };                 /* حلويات مُعلبة → تحلية */
 var CATALOG_MERGE_INTO = { frozen: 'cheeses' };                    /* مجمدات → أجبان */
 var CATALOG_DROP_EMPTY = ['cat_1792778382443', 'cleaning'];        /* كادبري، منظفات وعناية */
@@ -3003,13 +3004,14 @@ function cleanupCatalog(){
     var emptiedByMove = (k === 'extra') && empty;
     if(empty && (listed || emptiedByMove)) delete CATEGORIES[k];
   });
-  /* 6) تنضيف الأسعار واللوجوهات اللي مالهاش صنف في أي تصنيف */
+  /* 6) الأسعار واللوجوهات اليتيمة (صنف مش في أي تصنيف) بتفضل محفوظة زي ما هي.
+     مفيش أي مسح هنا: السعر أو اللوجو اللي مالوش صنف دلوقتي مش بيظهر في الشاشة،
+     لكن بيفضل في البيانات ويرجع يظهر لو الصنف دخل تصنيف تاني. */
   var alive = {};
   Object.keys(CATEGORIES).forEach(function(k){
     (CATEGORIES[k].items || []).forEach(function(it){ alive[it] = true; });
   });
-  Object.keys(ITEM_PRICES).forEach(function(it){ if(!alive[it]) delete ITEM_PRICES[it]; });
-  Object.keys(ITEM_LOGOS).forEach(function(it){ if(!alive[it]) delete ITEM_LOGOS[it]; });
+  CATALOG_ORPHAN_PRICES = Object.keys(ITEM_PRICES).filter(function(it){ return !alive[it]; });
   /* لو التصنيف المختار اتشال، ارجع لأول تصنيف */
   if(!CATEGORIES[selectedCategory]) selectedCategory = Object.keys(CATEGORIES)[0] || '';
 }
