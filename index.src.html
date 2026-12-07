@@ -4884,6 +4884,29 @@ const getCycleRange = (card, cycleKey) => {
         });
         return out;
       };
+      /* ═══ V94 — كشف تعارض الحفظ ═══
+         تعارض = نفس الحركة اتعدلت على الجهاز وعلى السحابة من آخر مزامنة، والقيم مختلفة عن الأساس وعن بعض.
+         الدمج بيكمل زي ما هو (الأحدث updatedAt يكسب)، لكن النسخة الخسرانة بتتحفظ في __conflicts عشان ترجع.
+         إضافة حركة جديدة أو تعديل ناحية واحدة مش تعارض. */
+      const SYNC_ROW_KEYS = ["transactions"];
+      const detectSaveConflicts = (base, local, remote) => {
+        const out = [];
+        const arr = (d, k) => (Array.isArray(d && d[k]) ? d[k] : []);
+        const same = (x, y) => JSON.stringify(x) === JSON.stringify(y);
+        SYNC_ROW_KEYS.forEach((k) => {
+          const baseMap = new Map(arr(base, k).map((t) => [t && t.id, t]));
+          const localMap = new Map(arr(local, k).map((t) => [t && t.id, t]));
+          const remoteMap = new Map(arr(remote, k).map((t) => [t && t.id, t]));
+          localMap.forEach((l, id) => {
+            if (!id) return;
+            const b = baseMap.get(id), r = remoteMap.get(id);
+            if (!b || !r) return;
+            if (same(l, b) || same(r, b) || same(l, r)) return;
+            out.push({ key: k, id, local: l, remote: r, detectedAt: new Date().toISOString() });
+          });
+        });
+        return out;
+      };
       // SYNC_MERGE_END
 
       const migrateData = (parsed) => {
@@ -18881,6 +18904,7 @@ const handleToggleAutoReminders = useCallback((v) => {
                 const txStamp = (t) => { const ts = Date.parse(t?.updatedAt || ""); return isNaN(ts) ? 0 : ts; };
                 const reqRank = (r) => (r && r.status && r.status !== "pending" ? 1 : 0);
                 let finalData = { ...newData };
+                let saveConflicts = [];
                 await db.runTransaction(async (transaction) => {
                   const doc = await transaction.get(docRef);
                   finalData = { ...newData };
@@ -18932,10 +18956,26 @@ const handleToggleAutoReminders = useCallback((v) => {
                     finalData.__docVersion = Number(remote.__docVersion || 0) + 1;
                     finalData.__lastWriteAt = Date.now();
                     finalData.__lastWriteBy = "daftari-main";
+                    // V94 — نسخة تصاعدية (ما بتنزلش لورا) + سجل تعارضات بدل الدمج الصامت
+                    finalData.__txVersion = Math.max(safeNumber(remote.__txVersion, 0), safeNumber(newData.__txVersion, 0)) + 1;
+                    const detectedConflicts = detectSaveConflicts(syncBaseRef.current, newData, migrateData(remote));
+                    saveConflicts = detectedConflicts;
+                    const prevConflicts = Array.isArray(remote.__conflicts) ? remote.__conflicts : [];
+                    finalData.__conflicts = detectedConflicts.length
+                      ? [...prevConflicts, ...detectedConflicts].slice(-50)
+                      : prevConflicts;
                   }
 
                   transaction.set(docRef, { ...finalData, budgets: finalData.budgets || budgetsRef.current }, { merge: true });
                 });
+                if (saveConflicts.length) {
+                  addNotification({
+                    type: "warning",
+                    title: `⚠️ تعارض في الحفظ: ${saveConflicts.length} حركة`,
+                    message: "نفس الحركة اتعدلت على جهاز تاني. اللي اتحفظ هو الأحدث، والنسخة التانية محفوظة في سجل التعارضات وممكن ترجعها.",
+                    duration: 8000,
+                  });
+                }
                 lastRemoteRef.current = payloadStr;
                 try { localStorage.setItem(LAST_SYNC_LS_KEY, String(Date.now())); } catch (e) { console.warn("[daftari] save last-sync time failed:", e); }
                 cloudSaveRetriesRef.current = 0;
