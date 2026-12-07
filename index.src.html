@@ -631,6 +631,7 @@
       .tx-icon { width: 40px; height: 40px; border-radius: 12px; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
       .month-tab { flex-shrink: 0; padding: 9px 18px; border-radius: var(--r-md); font-size: 12px; font-weight: 700; cursor: pointer; border: none; transition: all 0.18s var(--ease); font-family: inherit; }
       .month-tab:hover:not(.active) { transform: translateY(-1px); }
+      .month-tab-ramadan { box-shadow: inset 0 0 0 1.5px rgba(212,160,23,0.55); }
       .sub-tab-switcher { background: var(--bg-muted); border-radius: var(--r-lg); padding: 4px; display: flex; gap: 4px; }
       .sub-tab-btn {
         flex: 1; padding: 11px 14px; border-radius: var(--r-md);
@@ -2946,6 +2947,29 @@ function getSunTimes(date, lat, lng, fajrAngle, ishaAngle) {
          بيزوّد "المسدّد" في الخطة بس لما يتعتمد (paid). */
       const INSTALLMENT_DUE_SOURCE = "installment-due";
       const isInstallmentDueTx = (t) => !!t && t.source === INSTALLMENT_DUE_SOURCE;
+
+      /* ═══ رمضان — عرض فقط ═══
+         تواريخ تقديرية (أم القرى/التقويم الموحّد، ±يوم حسب الرؤية المحلية). الغرض تلوين الشهر وعرض الهلال
+         في شاشات الشهور والتقارير. ما بتغيّرش أي رقم ولا تصنيف ولا حساب. */
+      const RAMADAN_RANGES = [
+        { hijri: 1447, start: "2026-02-18", end: "2026-03-19" },
+        { hijri: 1448, start: "2027-02-08", end: "2027-03-08" },
+        { hijri: 1449, start: "2028-01-28", end: "2028-02-26" },
+        { hijri: 1450, start: "2029-01-16", end: "2029-02-14" },
+        { hijri: 1451, start: "2030-01-06", end: "2030-02-03" },
+      ];
+      const ramadanRangeForMonth = (year, monthIndex) => {
+        const y = Number(year), mi = Number(monthIndex);
+        if (!(y > 0) || !(mi >= 0 && mi <= 11)) return null;
+        const ym = y * 12 + mi;
+        return RAMADAN_RANGES.find((r) => {
+          const sp = String(r.start).split("-"), ep = String(r.end).split("-");
+          const sYm = Number(sp[0]) * 12 + (Number(sp[1]) - 1);
+          const eYm = Number(ep[0]) * 12 + (Number(ep[1]) - 1);
+          return ym >= sYm && ym <= eYm;
+        }) || null;
+      };
+      const isRamadanMonth = (year, monthIndex) => !!ramadanRangeForMonth(year, monthIndex);
 
       const isCardPaymentTx = (t, cardId) => {
         if (!t || !cardId) return false;
@@ -5859,7 +5883,8 @@ const getCycleRange = (card, cycleKey) => {
           .reduce((s, t) => s + safeNumber(t.amount), 0);
         const netFlow = totalIncome - totalExpense;
 
-        const reportTitle = `كشف المعاملات — ${selectedMonth} ${selectedYear}`;
+        const ramadanTag = isRamadanMonth(selectedYear, ALL_MONTHS.indexOf(selectedMonth)) ? "🌙 " : "";
+        const reportTitle = `${ramadanTag}كشف المعاملات — ${selectedMonth} ${selectedYear}`;
         const typeLabel =
           filterType === "expense" ? "مصروفات"
             : filterType === "income" ? "إيرادات"
@@ -6251,7 +6276,8 @@ const getCycleRange = (card, cycleKey) => {
         const count = categoryTx.length;
         const average = count > 0 ? (totalPaid + totalPending) / count : 0;
 
-        const reportTitle = `كشف فئة: ${category} — ${selectedMonth} ${selectedYear}`;
+        const ramadanTag = isRamadanMonth(selectedYear, ALL_MONTHS.indexOf(selectedMonth)) ? "🌙 " : "";
+        const reportTitle = `${ramadanTag}كشف فئة: ${category} — ${selectedMonth} ${selectedYear}`;
 
         const groupedByDate = groupTransactionsByDate(categoryTx);
         const rows = groupedByDate
@@ -8996,7 +9022,7 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
             <div className="card">
               <h3 className="font-black text-sm mb-3 flex items-center gap-2">
                 <CalendarDays size={14} className="text-orange-500" />
-                حركة {selectedMonth} {selectedYear}
+                {isRamadanMonth(selectedYear, ALL_MONTHS.indexOf(selectedMonth)) ? "🌙 " : ""}حركة {selectedMonth} {selectedYear}
               </h3>
 
               <div className="space-y-2">
@@ -10317,13 +10343,16 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
               </div>
             </div>
             <div className="flex gap-1.5 overflow-x-auto pb-0.5 scroll-hide">
-              {months.map((m) => (
+              {months.map((m) => {
+                const isRam = isRamadanMonth(selectedYear, ALL_MONTHS.indexOf(m));
+                return (
                 <button
                   key={m} type="button" onClick={() => onSelectMonth(m)}
-                  className={`month-tab ${selectedMonth === m ? "text-white shadow-sm" : ""}`}
-                  style={selectedMonth === m ? { background: "var(--accent)" } : { background: "var(--bg-muted)", color: "var(--text-secondary)" }}
-                >{m}</button>
-              ))}
+                  className={`month-tab ${selectedMonth === m ? "text-white shadow-sm" : ""} ${isRam ? "month-tab-ramadan" : ""}`}
+                  style={selectedMonth === m ? { background: "var(--accent)" } : (isRam ? { background: "rgba(212,160,23,0.14)", color: "#8A6D0B" } : { background: "var(--bg-muted)", color: "var(--text-secondary)" })}
+                >{m}{isRam ? " 🌙" : ""}</button>
+                );
+              })}
             </div>
           </div>
         );
