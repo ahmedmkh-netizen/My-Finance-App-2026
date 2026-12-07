@@ -5762,6 +5762,32 @@ const mergeCloudFields = (base, local, remote) => {
   });
   return out;
 };
+const SYNC_ROW_KEYS = ["transactions"];
+const detectSaveConflicts = (base, local, remote) => {
+  const out = [];
+  const arr = (d, k) => Array.isArray(d && d[k]) ? d[k] : [];
+  const same = (x, y) => JSON.stringify(x) === JSON.stringify(y);
+  SYNC_ROW_KEYS.forEach(k => {
+    const baseMap = new Map(arr(base, k).map(t => [t && t.id, t]));
+    const localMap = new Map(arr(local, k).map(t => [t && t.id, t]));
+    const remoteMap = new Map(arr(remote, k).map(t => [t && t.id, t]));
+    localMap.forEach((l, id) => {
+      if (!id) return;
+      const b = baseMap.get(id),
+        r = remoteMap.get(id);
+      if (!b || !r) return;
+      if (same(l, b) || same(r, b) || same(l, r)) return;
+      out.push({
+        key: k,
+        id,
+        local: l,
+        remote: r,
+        detectedAt: new Date().toISOString()
+      });
+    });
+  });
+  return out;
+};
 const migrateData = parsed => {
   if (!parsed) return parsed;
   const deletedDefaultIds = Array.isArray(parsed.deletedDefaultIds) ? parsed.deletedDefaultIds : [];
@@ -25398,6 +25424,7 @@ function App() {
         let finalData = {
           ...newData
         };
+        let saveConflicts = [];
         await db.runTransaction(async transaction => {
           const doc = await transaction.get(docRef);
           finalData = {
@@ -25451,6 +25478,11 @@ function App() {
             finalData.__docVersion = Number(remote.__docVersion || 0) + 1;
             finalData.__lastWriteAt = Date.now();
             finalData.__lastWriteBy = "daftari-main";
+            finalData.__txVersion = Math.max(safeNumber(remote.__txVersion, 0), safeNumber(newData.__txVersion, 0)) + 1;
+            const detectedConflicts = detectSaveConflicts(syncBaseRef.current, newData, migrateData(remote));
+            saveConflicts = detectedConflicts;
+            const prevConflicts = Array.isArray(remote.__conflicts) ? remote.__conflicts : [];
+            finalData.__conflicts = detectedConflicts.length ? [...prevConflicts, ...detectedConflicts].slice(-50) : prevConflicts;
           }
           transaction.set(docRef, {
             ...finalData,
@@ -25459,6 +25491,14 @@ function App() {
             merge: true
           });
         });
+        if (saveConflicts.length) {
+          addNotification({
+            type: "warning",
+            title: `⚠️ تعارض في الحفظ: ${saveConflicts.length} حركة`,
+            message: "نفس الحركة اتعدلت على جهاز تاني. اللي اتحفظ هو الأحدث، والنسخة التانية محفوظة في سجل التعارضات وممكن ترجعها.",
+            duration: 8000
+          });
+        }
         lastRemoteRef.current = payloadStr;
         try {
           localStorage.setItem(LAST_SYNC_LS_KEY, String(Date.now()));
