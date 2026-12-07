@@ -10,7 +10,7 @@ const def = (name) => {
 };
 const names = ["FLOW", "_transferIndexCache", "getInternalTransferIds", "classifyFlow"];
 const body = "const HANY_TAB_METHOD='hany_tab';const CREDIT_CARD_METHOD_IDS=['cib_card','aaib_card','adib_card','cib_swype'];const PAYMENT_METHODS_WITHOUT_ACCOUNT=new Set(['hany_tab']);const BANK_FEE_CATEGORIES=new Set(['رسوم تحويلات']);" +
-  "const isCarryoverMarker=()=>false,isHanyRefund=()=>false,isHanySettleCategory=()=>false,isCardPaymentTx=()=>false;\n" + names.map(def).join("\n") + "\nreturn { FLOW, classifyFlow };";
+  "const isCarryoverMarker=()=>false,isHanyRefund=()=>false,isHanySettleCategory=()=>false,isCardPaymentTx=()=>false,isInstallmentDueTx=(t)=>!!t&&t.source===\"installment-due\";\n" + names.map(def).join("\n") + "\nreturn { FLOW, classifyFlow };";
 const { FLOW, classifyFlow } = new Function(body)();
 let failed = 0;
 const ok = (c, m) => { console.log((c ? "PASS " : "FAIL ") + m); if (!c) failed++; };
@@ -27,5 +27,6 @@ ok(classifyFlow(all[1], all) === FLOW.TRANSFER_IN, "تحويل داخلي (دخ�
 ok(classifyFlow(all[2], all) === FLOW.TRANSFER_OUT, "رسوم تحويل داخلي فاضلة زي ما هي");
 ok(classifyFlow(all[3], all) === FLOW.CASH_EXPENSE, "تحويل لشخص بدون طرف داخل بقى مصروف");
 ok(classifyFlow(all[4], all) === FLOW.CASH_EXPENSE, "رسوم التحويل الخارجي بقت مصروف");
+ok(classifyFlow({ type: "expense", status: "pending", source: "installment-due", category: "الالتزامات البنكية والتمويلية", linkedCardId: 2 }, all) === FLOW.VOID, "قسط الخطة المولّد مش مصروف ولا سداد كارت");
 ok(classifyFlow(all[3]) === FLOW.TRANSFER_OUT, "بدون قايمة الحركات السلوك القديم");
 if (failed) { console.log("\n" + failed + " FAILED"); process.exit(1); } else console.log("\nall passed");
