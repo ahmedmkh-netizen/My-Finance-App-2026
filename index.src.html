@@ -2942,8 +2942,14 @@ function getSunTimes(date, lat, lng, fajrAngle, ishaAngle) {
       /* مقارنة معرّف الكارت: رقم أو نص ("4" و 4 نفس الكارت). عشان قيد معرّفه نص ما يتخطاش في المديونية. */
       const sameCardId = (a, b) => a !== undefined && a !== null && a !== "" && b !== undefined && b !== null && b !== "" && String(a) === String(b);
 
+      /* قسط خطة تقسيط مولّد تلقائيًا (source="installment-due"): مش سداد كارت ومش مصروف ولا بيأثر على المديونية ولا الأرصدة.
+         بيزوّد "المسدّد" في الخطة بس لما يتعتمد (paid). */
+      const INSTALLMENT_DUE_SOURCE = "installment-due";
+      const isInstallmentDueTx = (t) => !!t && t.source === INSTALLMENT_DUE_SOURCE;
+
       const isCardPaymentTx = (t, cardId) => {
         if (!t || !cardId) return false;
+        if (isInstallmentDueTx(t)) return false;
         if (isHanyPurchaseTx(t) || isHanySettleTx(t)) return false;
         if (t.method === HANY_TAB_METHOD) return false;
         if (t.source === "card-payment-plan") {
@@ -2989,6 +2995,7 @@ function getSunTimes(date, lat, lng, fajrAngle, ishaAngle) {
           if (t.status !== "paid") return;
           if (t.source === "carryover") return;
           if (t.source === "void") return;
+          if (isInstallmentDueTx(t)) return;
           if (isCarryoverMarker(t)) return;
           if (t.source === "card-forecast" && t.status === "pending") return;
           if (isHanyPurchaseTx(t) || isHanySettleTx(t)) return;
@@ -3032,6 +3039,7 @@ function getSunTimes(date, lat, lng, fajrAngle, ishaAngle) {
           if (!t || t.status !== "paid" || isCarryoverMarker(t)) return;
           if (t.source === "void") return;
           if (t.source === "card-forecast") return;
+          if (isInstallmentDueTx(t)) return;
           if (isHanyPurchaseTx(t) || isHanySettleTx(t)) return;
           if (t.method === HANY_TAB_METHOD) return;
           if (t.linkedPlanId) return;
@@ -3425,6 +3433,7 @@ function getSunTimes(date, lat, lng, fajrAngle, ishaAngle) {
       const classifyFlow = (t, allTxs) => {
         if (!t) return FLOW.VOID;
         if (t.status === "void" || t.source === "void") return FLOW.VOID;
+        if (isInstallmentDueTx(t)) return FLOW.VOID;
         if (isCarryoverMarker(t)) return FLOW.CARRYOVER_MARKER;
         if (isHanyRefund(t)) return FLOW.HANY_REFUND;
         if (t.hanyEffect === "purchase" || t.method === HANY_TAB_METHOD) return FLOW.HANY_PURCHASE;
@@ -3759,6 +3768,13 @@ function getSunTimes(date, lat, lng, fajrAngle, ishaAngle) {
           .reduce((s, t) => s + safeNumber(t.amount), 0);
       };
 
+      const getPlanDueRowsPaid = (plan, data) => {
+        if (!plan || !plan.id) return 0;
+        return (data?.transactions || [])
+          .filter((t) => t && t.status === "paid" && t.source === INSTALLMENT_DUE_SOURCE && t.installmentPlanId === plan.id)
+          .reduce((a, t) => a + safeNumber(t.amount), 0);
+      };
+
       const getPlanFinancedTotal = (plan) => {
         // ═══ V90: الرسوم الإدارية جزء من إجمالي التقسيط ═══
         const base = safeNumber(plan?.totalAmount);
@@ -3789,7 +3805,9 @@ function getSunTimes(date, lat, lng, fajrAngle, ishaAngle) {
         );
         const dueAmount = monthsElapsed * monthlyAmount;
 
-        const paidAmount = Math.max(safeNumber(plan.paidAmount), data ? getPlanPaidAmount(plan, data) : 0);
+        // المسدّد = الأكبر بين العدّاد المسجّل وسدادات الخطة، + الأقساط المولّدة تلقائيًا واللي اتعتمدت (بعد العدّاد).
+        const paidAmount = Math.max(safeNumber(plan.paidAmount), data ? getPlanPaidAmount(plan, data) : 0)
+          + (data ? getPlanDueRowsPaid(plan, data) : 0);
 
         // دفعة مقدمة: سداد القسط الأول (أو أكتر) قبل شهر بداية الخطة بيقصّر جدول الأقساط.
         // من غير كده الخطة (3 شهور وقسط اتدفع مقدم) كانت بتجدول 3 أقساط جاية وكمان القسط المدفوع = 4 أقساط.
@@ -3986,6 +4004,7 @@ const getCycleRange = (card, cycleKey) => {
             if (!t || t.status !== "paid") return false;
             if (t.source === "void" || t.source === "carryover" || isCarryoverMarker(t)) return false;
             if (t.source === "card-forecast") return false;
+            if (isInstallmentDueTx(t)) return false;
             if (isHanyPurchaseTx(t) || isHanySettleTx(t)) return false;
             if (t.method === HANY_TAB_METHOD) return false;
             const hasExplicitLink =
@@ -4339,6 +4358,7 @@ const getCycleRange = (card, cycleKey) => {
           (data?.transactions || []).forEach((t) => {
             if (!t || t.status !== "pending") return;
             if (t.source === "void" || t.source === "carryover" || t.source === "card-forecast") return;
+            if (isInstallmentDueTx(t)) return;
             if (isCarryoverMarker(t) || isHanyPurchaseTx(t) || isHanySettleTx(t) || t.method === HANY_TAB_METHOD) return;
             const d = parseISODate(t.date);
             if (!d || d.getTime() > horizonTs) return;
@@ -5114,6 +5134,86 @@ const getCycleRange = (card, cycleKey) => {
         return cleaned;
       };
 
+      /* ═══ توليد قسط الخطة المستحق تلقائيًا ═══
+         لكل خطة نشطة: القسط الجاي = رقم (المسدّد ÷ القسط). لما يحل ميعاده (تاريخ الاستحقاق <= النهارده) بيتولّد صف معلّق واحد
+         على نفس الكارت تحت «الالتزامات البنكية والتمويلية». ميعاد الاستحقاق = plan.chargeDay لو متحدد، وإلا آخر يوم في الشهر.
+         ما بيكررش: لو فيه صف للخطة في نفس الشهر (أي حالة) أو المفتاح متسجل في materializedRecurring، مفيش صف جديد.
+         الصف مش سداد كارت ومش مصروف (شوف isInstallmentDueTx). */
+      const materializeInstallmentRows = (data, asOfDateStr) => {
+        const plans = data?.cardInstallments;
+        if (!Array.isArray(plans) || plans.length === 0) return null;
+        const now = asOfDateStr ? (parseISODate(asOfDateStr) || new Date(asOfDateStr)) : new Date();
+        const todayTs = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+        const permanentDeleted = new Set(data.deletedTxIds || []);
+        const existing = (data.transactions || []).filter((t) => !permanentDeleted.has(t.id));
+        const materialized = { ...(data.materializedRecurring || {}) };
+        const newTxs = [];
+        const pad = (n) => String(n).padStart(2, "0");
+
+        plans.forEach((plan) => {
+          if (!plan || !plan.id || (plan.status && plan.status !== "active")) return;
+          const months = Math.round(Number(plan.months));
+          const monthly = Number(plan.monthlyAmount);
+          const sIdx = getMonthIndex(plan.startMonth);
+          const sYear = Number(plan.startYear);
+          if (!(months > 0) || !(monthly > 0) || sIdx < 0 || !(sYear > 0)) return;
+          const card = (data.cards || []).find((c) => sameCardId(c.id, plan.cardId));
+          if (!card) return;
+          const financed = safeNumber(plan.totalAmount) + safeNumber(plan.adminFee);
+          const progress = computeInstallmentProgress(
+            { ...plan, months, monthlyAmount: monthly, startYear: sYear },
+            now, data,
+          );
+          const paid = progress.paidAmount;
+          const remaining = financed - paid;
+          if (remaining <= 0.005) return;
+          const paidCount = Math.floor(paid / monthly + 0.01);
+          if (paidCount >= months) return;
+          const ym = sYear * 12 + sIdx + paidCount;
+          const y = Math.floor(ym / 12), mi = ym % 12;
+          const lastDay = new Date(y, mi + 1, 0).getDate();
+          const cd = Number(plan.chargeDay);
+          const day = cd >= 1 && cd <= 31 ? Math.min(cd, lastDay) : lastDay;
+          const dueTs = new Date(y, mi, day).getTime();
+          if (dueTs > todayTs) return;
+          const mName = ALL_MONTHS[mi];
+          const matKey = `inst_${plan.id}_${y}-${mName}`;
+          if (materialized[matKey]) return;
+          const monthPrefix = `${y}-${pad(mi + 1)}`;
+          const dup = existing.some((t) =>
+            t && t.source !== "void" &&
+            (t.installmentPlanId === plan.id || t.linkedPlanId === plan.id) &&
+            (t.source === INSTALLMENT_DUE_SOURCE || t.source === "card-payment-plan") &&
+            String(t.date || "").slice(0, 7) === monthPrefix,
+          );
+          if (dup) return;
+          // صف قسط معلّق قديم لنفس الخطة لسه مااتعتمدش: ما نولّدش فوقه
+          if (existing.some((t) => t && isInstallmentDueTx(t) && t.installmentPlanId === plan.id && t.status === "pending")) return;
+          const amount = Math.round(Math.min(monthly, remaining) * 100) / 100;
+          const no = paidCount + 1;
+          newTxs.push({
+            id: `inst-${plan.id}-${y}-${pad(mi + 1)}`,
+            type: "expense", subType: "withdrawal", kind: "operational",
+            amount, method: getCardMethod(card), status: "pending",
+            category: "الالتزامات البنكية والتمويلية",
+            description: `قسط ${plan.note || "خطة تقسيط"} (${no} من ${months})`,
+            date: `${y}-${pad(mi + 1)}-${pad(day)}`,
+            month: mName, monthIndex: mi, year: y,
+            affectsCash: false, linkedCardId: card.id,
+            source: INSTALLMENT_DUE_SOURCE, installmentPlanId: plan.id, installmentNo: no,
+            createdAt: new Date().toISOString(),
+          });
+          materialized[matKey] = true;
+        });
+
+        if (newTxs.length === 0) return null;
+        return {
+          ...data,
+          transactions: sortTransactions([...newTxs, ...existing]),
+          materializedRecurring: materialized,
+        };
+      };
+
       const materializeRecurringItems = (data, asOfDateStr) => {
         if (!data?.recurringItems?.length) return null;
 
@@ -5254,7 +5354,9 @@ const getCycleRange = (card, cycleKey) => {
       };
 
       const applyMaterialization = (data, asOfDateStr) => {
-        const updated = materializeRecurringItems(data, asOfDateStr);
+        const recurringUpdated = materializeRecurringItems(data, asOfDateStr);
+        const instUpdated = materializeInstallmentRows(recurringUpdated || data, asOfDateStr);
+        const updated = instUpdated || recurringUpdated;
         if (!updated) return null;
         const permanentDeleted = new Set(data.deletedTxIds || []);
         const filteredTx = updated.transactions.filter(
@@ -13171,6 +13273,7 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
               if (t.source === "carryover") return false;
               if (isCarryoverMarker(t)) return false;
               if (t.source === "card-forecast") return false;
+              if (isInstallmentDueTx(t)) return false;
               if (isHanyPurchaseTx(t) || isHanySettleTx(t)) return false;
               if (t.method === HANY_TAB_METHOD) return false;
               const d = parseISODate(t.date);
@@ -14249,6 +14352,7 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
       };
       const simIsPurchase = (t, card) => {
         if (!t || t.status === "void" || t.source === "void" || t.source === "carryover" || t.source === "card-forecast") return false;
+        if (isInstallmentDueTx(t)) return false;
         if (isCarryoverMarker(t) || isHanyPurchaseTx(t) || isHanySettleTx(t) || t.method === HANY_TAB_METHOD) return false;
         if (!simBelongsToCard(t, card) || isCardPaymentTx(t, card.id)) return false;
         if (t.source === "card-payment-plan") return false;
@@ -19023,11 +19127,12 @@ const handleToggleAutoReminders = useCallback((v) => {
         }, [data, isAuthenticated, cloudSyncStatus, queueCloudSave]);
 
         useEffect(() => {
-          if (!isAuthenticated || !data?.recurringItems?.length) return;
+          if (!isAuthenticated || (!data?.recurringItems?.length && !data?.cardInstallments?.length)) return;
           const today = getLocalISODate();
-          const activeCount = data.recurringItems.filter((r) => r.active !== false).length;
+          const activeCount = (data.recurringItems || []).filter((r) => r.active !== false).length;
+          const planSig = (data.cardInstallments || []).map((p) => `${p.id}:${p.status}:${p.paidAmount}`).join(",");
           const loansSig = (data.loans || []).filter((l) => l.systemId === SYSTEM_LOAN_IDS.TAKYEEF).map((l) => `${l.id}:${l.prePaidAmount}:${l.totalAmount}`).join("|");
-          const sig = `${today}_${data.recurringItems.length}_${activeCount}_${loansSig}`;
+          const sig = `${today}_${(data.recurringItems || []).length}_${activeCount}_${loansSig}_${planSig}`;
           if (lastMaterializeRef.current === sig) return;
           lastMaterializeRef.current = sig;
 
@@ -19041,7 +19146,7 @@ const handleToggleAutoReminders = useCallback((v) => {
             }
           }
           // eslint-disable-next-line react-hooks/exhaustive-deps
-        }, [isAuthenticated, data?.recurringItems?.length, data?.transactions?.length, data?.loans]);
+        }, [isAuthenticated, data?.recurringItems?.length, data?.cardInstallments, data?.transactions?.length, data?.loans]);
 
         useEffect(() => {
           if (!isAuthenticated || cloudSyncStatus !== "offline") return;
