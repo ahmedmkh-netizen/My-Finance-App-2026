@@ -15,7 +15,13 @@ for (; i < html.length; i++) {
 const fnSrc = html.slice(start, end) + ";";
 const ctx = { console };
 vm.createContext(ctx);
-vm.runInContext(keysLine[0] + "\n" + fnSrc + "\nglobalThis.detectSaveConflicts = detectSaveConflicts;", ctx);
+const cStart = html.indexOf("const canonJSON = (v) => {");
+if (cStart < 0) throw new Error("missing canonJSON");
+const sameDecl = "const sameRow = (x, y) => canonJSON(x) === canonJSON(y);";
+const sEnd = html.indexOf(sameDecl, cStart);
+if (sEnd < 0) throw new Error("missing sameRow");
+const preSrc = html.slice(cStart, sEnd + sameDecl.length) + ";";
+vm.runInContext(preSrc + "\n" + keysLine[0] + "\n" + fnSrc + "\nglobalThis.detectSaveConflicts = detectSaveConflicts;", ctx);
 
 let failed = 0;
 const ok = (c, m) => { console.log((c ? "PASS " : "FAIL ") + m); if (!c) failed++; };
