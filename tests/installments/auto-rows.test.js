@@ -72,4 +72,24 @@ t("آخر قسط بيتحدد بالمتبقي", () => {
   const u = mat(mk([{ ...aaib, paidAmount: 26275 - 100 }]), "2027-02-28");
   assert.strictEqual(u.transactions[0].amount, 100);
 });
+t("الصف المعلّق القديم بيتلغي لما عدّاد الخطة يعدّيه", () => {
+  const old = { ...aaib, paidAmount: 8758.34, chargeDay: 30 };
+  const u1 = mat(mk([old]), "2026-11-30");
+  const stale = u1.transactions.find((x) => x.source === "installment-due");
+  assert.strictEqual(stale.date, "2026-11-30"); assert.strictEqual(stale.installmentNo, 3);
+  const synced = { ...u1, cardInstallments: [{ ...old, paidAmount: 13137.51, chargeDay: 15 }] };
+  const u2 = mat(synced, "2026-12-07");
+  const after = u2.transactions.find((x) => x.id === stale.id);
+  assert.strictEqual(after.status, "void");
+  assert.strictEqual(after.voidReason, "plan-paid-advanced");
+  assert.strictEqual(u2.transactions.filter((x) => x.source === "installment-due" && x.status === "pending").length, 0);
+  assert.strictEqual(r2(E.computeCardDebt(u2, card2, "2027-01-15")), r2(E.computeCardDebt(synced, card2, "2027-01-15")));
+});
+t("الصف المعتمد أو اليدوي مش بيتلمس", () => {
+  const plan = { ...aaib, paidAmount: 13137.51, chargeDay: 15 };
+  const paidRow = [{ id: "p1", status: "paid", source: "installment-due", installmentPlanId: "plan-aaib-main", date: "2026-11-30", type: "expense", amount: 4379.17, linkedCardId: 2, installmentNo: 3 }];
+  const manual = [{ id: "m1", status: "pending", source: "manual", installmentPlanId: "plan-aaib-main", date: "2026-11-30", type: "expense", amount: 10, linkedCardId: 2 }];
+  assert.strictEqual(mat(mk([plan], paidRow), "2026-12-07"), null);
+  assert.strictEqual(mat(mk([plan], manual), "2026-12-07"), null);
+});
 console.log(n + " tests passed");

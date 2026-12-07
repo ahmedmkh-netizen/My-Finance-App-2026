@@ -5187,6 +5187,7 @@ const getCycleRange = (card, cycleKey) => {
         const existing = (data.transactions || []).filter((t) => !permanentDeleted.has(t.id));
         const materialized = { ...(data.materializedRecurring || {}) };
         const newTxs = [];
+        const staleVoids = new Map(); // معرّف صف معلّق قديم → نسخة void
         const pad = (n) => String(n).padStart(2, "0");
 
         plans.forEach((plan) => {
@@ -5205,10 +5206,22 @@ const getCycleRange = (card, cycleKey) => {
           );
           const paid = progress.paidAmount;
           const remaining = financed - paid;
-          if (remaining <= 0.005) return;
           const paidCount = Math.floor(paid / monthly + 0.01);
+          const nextYm = sYear * 12 + sIdx + Math.max(0, Math.min(paidCount, months));
+          /* تنظيف: صف قسط معلّق مولّد قبل كده لشهر عدّاه عدّاد الخطة (الخطة اتزامنت أو العدّاد اتحدّث بعد التوليد).
+             بنعلّمه void بدل ما يفضل معلّق كأنه مستحق. ما بنلمسش صف يدوي ولا صف معتمد. */
+          existing.forEach((t) => {
+            if (!t || t.source !== INSTALLMENT_DUE_SOURCE || t.installmentPlanId !== plan.id || t.status !== "pending") return;
+            const parts = String(t.date || "").split("-");
+            const tYear = Number(parts[0]), tMon = Number(parts[1]) - 1;
+            if (!(tYear > 0) || !(tMon >= 0 && tMon <= 11)) return;
+            if (tYear * 12 + tMon >= nextYm) return;
+            if (staleVoids.has(t.id)) return;
+            staleVoids.set(t.id, { ...t, status: "void", voidedAt: new Date().toISOString(), voidReason: "plan-paid-advanced" });
+          });
+          if (remaining <= 0.005) return;
           if (paidCount >= months) return;
-          const ym = sYear * 12 + sIdx + paidCount;
+          const ym = nextYm;
           const y = Math.floor(ym / 12), mi = ym % 12;
           const lastDay = new Date(y, mi + 1, 0).getDate();
           const cd = Number(plan.chargeDay);
@@ -5227,7 +5240,7 @@ const getCycleRange = (card, cycleKey) => {
           );
           if (dup) return;
           // صف قسط معلّق قديم لنفس الخطة لسه مااتعتمدش: ما نولّدش فوقه
-          if (existing.some((t) => t && isInstallmentDueTx(t) && t.installmentPlanId === plan.id && t.status === "pending")) return;
+          if (existing.some((t) => t && !staleVoids.has(t.id) && isInstallmentDueTx(t) && t.installmentPlanId === plan.id && t.status === "pending")) return;
           const amount = Math.round(Math.min(monthly, remaining) * 100) / 100;
           const no = paidCount + 1;
           newTxs.push({
@@ -5245,10 +5258,13 @@ const getCycleRange = (card, cycleKey) => {
           materialized[matKey] = true;
         });
 
-        if (newTxs.length === 0) return null;
+        if (newTxs.length === 0 && staleVoids.size === 0) return null;
+        const baseTx = staleVoids.size
+          ? existing.map((t) => staleVoids.get(t.id) || t)
+          : existing;
         return {
           ...data,
-          transactions: sortTransactions([...newTxs, ...existing]),
+          transactions: sortTransactions([...newTxs, ...baseTx]),
           materializedRecurring: materialized,
         };
       };
