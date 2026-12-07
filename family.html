@@ -2957,7 +2957,13 @@ function cleanupCatalog(){
     var cat = CATEGORIES[k]; if(!cat || !Array.isArray(cat.items)) return;
     var seen = {};
     cat.items = cat.items.map(function(it){
-      return CATALOG_ITEM_SPELLING[it] || it;
+      var to = CATALOG_ITEM_SPELLING[it] || it;
+      /* السعر واللوجو يتبعوا الإملاء الجديد، وإلا خطوة (6) بتمسحهم */
+      if(to !== it){
+        if(ITEM_PRICES[it] !== undefined && ITEM_PRICES[to] === undefined) ITEM_PRICES[to] = ITEM_PRICES[it];
+        if(ITEM_LOGOS[it] !== undefined && ITEM_LOGOS[to] === undefined) ITEM_LOGOS[to] = ITEM_LOGOS[it];
+      }
+      return to;
     }).filter(function(it){
       if(seen[it]) return false; seen[it] = true; return true;
     });
