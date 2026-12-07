@@ -4906,6 +4906,30 @@ const computeUnbilledPrincipal = (plans, statementDate, data, card, asOfDate) =>
   });
   return sum;
 };
+const getStatementOverride = (card, cycleKey) => {
+  const map = card && card.statementOverrides;
+  if (!map || typeof map !== "object" || !cycleKey) return null;
+  const v = map[cycleKey];
+  if (v === undefined || v === null || v === "") return null;
+  const pick = x => {
+    if (x === undefined || x === null || x === "") return null;
+    const n = Number(x);
+    return isFinite(n) && n >= 0 ? roundMoney(n) : null;
+  };
+  if (typeof v === "object") {
+    const total = pick(v.total);
+    if (total === null) return null;
+    return {
+      total,
+      min: pick(v.min)
+    };
+  }
+  const total = pick(v);
+  return total === null ? null : {
+    total,
+    min: null
+  };
+};
 const buildCardStatementEngine = (card, data, asOfDate = new Date()) => {
   if (!card) return {
     cycles: [],
@@ -5041,8 +5065,11 @@ const buildCardStatementEngine = (card, data, asOfDate = new Date()) => {
     const installmentsDue = instInfo.plans.filter(p => !p.completed && p.status !== "cancelled" && isPlanDueInCycle(p, cycleKey, statementDate)).reduce((s, p) => s + safeNumber(p.monthlyAmount), 0);
     const nonInstallmentBalance = Math.max(0, closingBalance - unbilledPrincipal - installmentsDue);
     const minBase = nonInstallmentBalance > 0 ? Math.max(100, Math.round(nonInstallmentBalance * 0.05 * 100) / 100) : 0;
-    const minDue = roundMoney(Math.min(minBase + installmentsDue, Math.max(0, closingBalance - unbilledPrincipal)));
-    const totalDue = Math.max(0, closingBalance - unbilledPrincipal);
+    const minDueEstimated = roundMoney(Math.min(minBase + installmentsDue, Math.max(0, closingBalance - unbilledPrincipal)));
+    const totalDueEstimated = Math.max(0, closingBalance - unbilledPrincipal);
+    const stmtOverride = getStatementOverride(card, cycleKey);
+    const totalDue = stmtOverride ? stmtOverride.total : totalDueEstimated;
+    const minDue = stmtOverride ? roundMoney(Math.min(stmtOverride.min !== null ? stmtOverride.min : minDueEstimated, totalDue)) : minDueEstimated;
     const daysPastDue = Math.max(0, Math.ceil((now.getTime() - dueTs) / 86400000));
     const unpaidBalance = Math.max(0, totalDue - paymentsAfterStatement);
     const apr = safeNumber(card.apr, 18);
@@ -5078,6 +5105,7 @@ const buildCardStatementEngine = (card, data, asOfDate = new Date()) => {
       unbilledPrincipal,
       installmentsDue,
       nonInstallmentBalance,
+      statementOverride: stmtOverride ? stmtOverride.total : null,
       financeCharges,
       lateFee,
       status,
@@ -5092,7 +5120,8 @@ const buildCardStatementEngine = (card, data, asOfDate = new Date()) => {
   });
   const closedWithBalance = cycles.filter(c => c.status === "closed" || c.status === "overdue" || c.status === "partial");
   const openCycles = cycles.filter(c => c.status === "open");
-  const currentStatement = closedWithBalance.length > 0 ? closedWithBalance[closedWithBalance.length - 1] : null;
+  const statedCycles = cycles.filter(c => c.statementOverride !== null && c.statementOverride !== undefined);
+  const currentStatement = closedWithBalance.length > 0 ? closedWithBalance[closedWithBalance.length - 1] : statedCycles.length > 0 ? statedCycles[statedCycles.length - 1] : null;
   const openCycle = openCycles.length > 0 ? openCycles[openCycles.length - 1] : null;
   return {
     cycles,

@@ -3988,6 +3988,30 @@ const getCycleRange = (card, cycleKey) => {
       };
 
       /* ═══════════════ STATEMENT ENGINE (V90 — minDue FIX) ═══════════════ */
+      /* مبلغ كشف البنك لكل دورة (اختياري). الشكل:
+           card.statementOverrides = { "2026-12": 9934.54 }            // الإجمالي بس
+           card.statementOverrides = { "2026-12": { total: 9934.54, min: 9914.41 } }  // الإجمالي + الحد الأدنى
+         لو موجود، المحرك بيستخدم مبلغ البنك بدل تقديره (الرصيد − أصل الأقساط غير المفوترة).
+         لو مش موجود، كل الحسابات زي ما هي بالظبط. */
+      const getStatementOverride = (card, cycleKey) => {
+        const map = card && card.statementOverrides;
+        if (!map || typeof map !== "object" || !cycleKey) return null;
+        const v = map[cycleKey];
+        if (v === undefined || v === null || v === "") return null;
+        const pick = (x) => {
+          if (x === undefined || x === null || x === "") return null;
+          const n = Number(x);
+          return isFinite(n) && n >= 0 ? roundMoney(n) : null;
+        };
+        if (typeof v === "object") {
+          const total = pick(v.total);
+          if (total === null) return null;
+          return { total, min: pick(v.min) };
+        }
+        const total = pick(v);
+        return total === null ? null : { total, min: null };
+      };
+
       const buildCardStatementEngine = (card, data, asOfDate = new Date()) => {
         if (!card)
           return { cycles: [], currentStatement: null, openCycle: null, totalDebt: 0, installmentsInfo: null };
@@ -4167,10 +4191,17 @@ const getCycleRange = (card, cycleKey) => {
             : 0;
 
           // 4. الحد الأدنى الفعلي = 5% من غير المقسط + الأقساط
-          const minDue = roundMoney(Math.min(minBase + installmentsDue, Math.max(0, closingBalance - unbilledPrincipal)));
+          const minDueEstimated = roundMoney(Math.min(minBase + installmentsDue, Math.max(0, closingBalance - unbilledPrincipal)));
 
           // 5. الرصيد الكامل المستحق (وليس الحد الأدنى)
-          const totalDue = Math.max(0, closingBalance - unbilledPrincipal);
+          const totalDueEstimated = Math.max(0, closingBalance - unbilledPrincipal);
+
+          // 5ب. مبلغ البنك لو مسجل للدورة دي بياخد الأولوية على التقدير
+          const stmtOverride = getStatementOverride(card, cycleKey);
+          const totalDue = stmtOverride ? stmtOverride.total : totalDueEstimated;
+          const minDue = stmtOverride
+            ? roundMoney(Math.min(stmtOverride.min !== null ? stmtOverride.min : minDueEstimated, totalDue))
+            : minDueEstimated;
 
           // 6. الفائدة والرسوم (إن تأخر السداد)
           const daysPastDue = Math.max(0, Math.ceil((now.getTime() - dueTs) / 86400000));
@@ -4202,6 +4233,7 @@ const getCycleRange = (card, cycleKey) => {
             openingBalance, purchases, refunds, paymentsInCycle,
             closingBalance, installmentsDueThisCycle, minDue, totalDue, minBase, unbilledPrincipal,
             installmentsDue, nonInstallmentBalance,
+            statementOverride: stmtOverride ? stmtOverride.total : null,
             financeCharges, lateFee,
             status, daysUntilDue, txCount: cycleTxs.length,
             transactions: cycleTxs,
@@ -4214,9 +4246,16 @@ const getCycleRange = (card, cycleKey) => {
 
         const closedWithBalance = cycles.filter((c) => c.status === "closed" || c.status === "overdue" || c.status === "partial");
         const openCycles = cycles.filter((c) => c.status === "open");
+        // دورة ليها مبلغ كشف من البنك تفضل هي «الكشف الحالي» حتى لو اتسددت بالكامل،
+        // عشان التنبؤ ما يرجعش لتقدير المحرك بدل مبلغ البنك.
+        const statedCycles = cycles.filter((c) => c.statementOverride !== null && c.statementOverride !== undefined);
 
         const currentStatement =
-          closedWithBalance.length > 0 ? closedWithBalance[closedWithBalance.length - 1] : null;
+          closedWithBalance.length > 0
+            ? closedWithBalance[closedWithBalance.length - 1]
+            : statedCycles.length > 0
+              ? statedCycles[statedCycles.length - 1]
+              : null;
         const openCycle = openCycles.length > 0 ? openCycles[openCycles.length - 1] : null;
 
         return {
