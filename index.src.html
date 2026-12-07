@@ -4980,7 +4980,19 @@ const getCycleRange = (card, cycleKey) => {
       const detectSaveConflicts = (base, local, remote) => {
         const out = [];
         const arr = (d, k) => (Array.isArray(d && d[k]) ? d[k] : []);
-        const same = (x, y) => JSON.stringify(x) === JSON.stringify(y);
+        /* V95 — مقارنة قانونية: ترتيب المفاتيح مالوش أي علاقة بالمحتوى.
+           فايرستور بيرجّع حقول الصف بترتيب مختلف عن الترتيب المحلي، وJSON.stringify
+           كان بيعتبر الصفين مختلفين لمجرد اختلاف الترتيب → تعارض وهمي على كل حفظ. */
+        const canonJSON = (v) => {
+          if (Array.isArray(v)) return "[" + v.map(canonJSON).join(",") + "]";
+          if (v && typeof v === "object") {
+            return "{" + Object.keys(v).sort()
+              .filter((k) => v[k] !== undefined)
+              .map((k) => JSON.stringify(k) + ":" + canonJSON(v[k])).join(",") + "}";
+          }
+          return JSON.stringify(v === undefined ? null : v);
+        };
+        const same = (x, y) => canonJSON(x) === canonJSON(y);
         SYNC_ROW_KEYS.forEach((k) => {
           const baseMap = new Map(arr(base, k).map((t) => [t && t.id, t]));
           const localMap = new Map(arr(local, k).map((t) => [t && t.id, t]));
@@ -19062,7 +19074,7 @@ const handleToggleAutoReminders = useCallback((v) => {
                   addNotification({
                     type: "warning",
                     title: `⚠️ تعارض في الحفظ: ${saveConflicts.length} حركة`,
-                    message: "نفس الحركة اتعدلت على جهاز تاني. اللي اتحفظ هو الأحدث، والنسخة التانية محفوظة في سجل التعارضات وممكن ترجعها.",
+                    message: "نفس الحركة اتعدلت على جهاز تاني. اللي اتحفظ هو الأحدث، والنسخة التانية محفوظة عندنا وممكن نرجّعها لو طلبت — قوللي وأنا أرجّعها.",
                     duration: 8000,
                   });
                 }
