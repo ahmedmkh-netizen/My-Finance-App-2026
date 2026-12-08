@@ -4237,7 +4237,8 @@ const getCycleRange = (card, cycleKey) => {
         }
 
         let runningBalance = openingDebt;
-        let carryCredit = 0; // V93 — رصيد دائن يترحّل للدورة اللي بعدها
+        /* V94 — مفيش رصيد دائن يترحّل: كل دفعة بتتخصم مرة واحدة من رصيد الدورة اللي تاريخها جواها،
+           وبتتحدد كسداد للكشف اللي قبلها بمبلغ الكشف كحد أقصى. */
         const cycles = [];
 
         sortedKeys.forEach((cycleKey) => {
@@ -4311,7 +4312,7 @@ const getCycleRange = (card, cycleKey) => {
               return ts > cycleEndTs && ts <= Math.min(nextStmtTs, upperTime);
             })
             .reduce((s, t) => s + safeNumber(t.amount), 0);
-          const paymentsAfterStatement = roundMoney(paymentsWindow + carryCredit);
+          const paymentsWindowSum = roundMoney(paymentsWindow);
 
           // ═══ V90 FIX #1 — الحد الأدنى الصحيح (5% من غير المقسط + الأقساط) ═══
           // ⚠️ القاعدة: الحد الأدنى = 5% من الرصيد غير المقسط + أقساط الشهر
@@ -4352,6 +4353,13 @@ const getCycleRange = (card, cycleKey) => {
             ? roundMoney(Math.min(stmtOverride.min !== null ? stmtOverride.min : minDueEstimated, totalDue))
             : minDueEstimated;
 
+          /* ✅ V94 — الدفعة تتحسب مرة واحدة بس:
+             - اللي بيسدد الكشف = مدفوعات النافذة، بحد أقصى مبلغ الكشف نفسه (مش أكتر).
+             - أي زيادة عن الكشف = creditOut للمعلومة فقط، لأنها اتخصمت بالفعل من رصيد الدورة
+               اللي تاريخ الدفعة جواها (paymentsInCycle) — فمينفعش تتخصم تاني كرصيد دائن هنا. */
+          const paymentsAfterStatement = roundMoney(Math.min(paymentsWindowSum, Math.max(0, totalDue)));
+          const creditOut = roundMoney(Math.max(0, paymentsWindowSum - Math.max(0, totalDue)));
+
           // 6. الفائدة والرسوم (إن تأخر السداد)
           const daysPastDue = Math.max(0, Math.ceil((now.getTime() - dueTs) / 86400000));
           const unpaidBalance = Math.max(0, totalDue - paymentsAfterStatement);
@@ -4367,8 +4375,6 @@ const getCycleRange = (card, cycleKey) => {
           const isFullyPaid = (totalDue - paymentsAfterStatement) <= 0.01;
           const isMinPaid = paymentsAfterStatement >= (minDue - 0.01);
           // الزيادة عن الكشف = رصيد دائن يترحّل للدورة اللي بعدها
-          const creditOut = roundMoney(Math.max(0, paymentsAfterStatement - totalDue));
-          carryCredit = creditOut;
 
           let status = "open";
           if (upperTime > cycleEndTs && upperTime > statementTs) status = "closed";
@@ -4400,7 +4406,8 @@ const getCycleRange = (card, cycleKey) => {
             isMinPaid,
             /* ✅ تعريف مثبت (أحمد، 8/12): «الرصيد المتبقي» في الدورة المفتوحة = صافي اللي هيتدفع
                بعد خصم القسط والرصيد الدائن المترحّل — يعني totalDue ناقص كل المدفوع/المخطط سداده
-               خلال الدورة. لو المدفوع أكبر من الكشف، الرصيد صفر والزيادة بتظهر كـcreditOut. */
+               خلال الدورة. الزيادة عن الكشف بتظهر كـcreditOut للمعلومة، وبتكون اتخصمت بالفعل
+               من رصيد الدورة اللي فيها الدفعة — مش بتترحّل كرصيد على دورة تانية. */
             effectiveClosingBalance: Math.max(0, totalDue - paymentsAfterStatement),
             paymentsAfterStatement,
           });

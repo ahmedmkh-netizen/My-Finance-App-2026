@@ -84,7 +84,8 @@ t("الرصيد المتبقي = صافي بعد خصم القسط والرصي�
       assert.strictEqual(r2(cy.effectiveClosingBalance), r2(Math.max(0, cy.totalDue - cy.paymentsAfterStatement)));
     }
     const open = st.cycles.find((x) => !x.isPaid && x.effectiveClosingBalance > 0);
-    if (open) assert.ok(r2(open.effectiveClosingBalance) < r2(open.totalDue));
+    if (open) assert.strictEqual(r2(open.effectiveClosingBalance), r2(Math.max(0, open.totalDue - open.paymentsAfterStatement)));
+    if (open) assert.ok(open.paymentsAfterStatement <= open.totalDue + 0.01);
   }
 });
 
@@ -94,6 +95,40 @@ t("زيادة السداد عن الكشف: الرصيد صفر والزيادة
   const cy = st.cycles.find((x) => x.cycleKey === "2026-12");
   assert.strictEqual(r2(cy.effectiveClosingBalance), 0);
   assert.ok(r2(cy.creditOut) > 0);
+});
+
+const payTx = (id, amount, date) => ({ id, status: "paid", type: "expense", amount, date,
+  method: "cib_savings", category: "الالتزامات البنكية والتمويلية", linkedCardId: 3 });
+const asOf16 = new Date(2026, 11, 16, 12, 0, 0);
+
+// مقياس الأثر الحقيقي = المديونية (computeCardDebt)، مش مجموع «الباقي» عبر الدورات
+// لأن كل دورة بتحتوي على اللي قبلها.
+t("الدفعة قبل الكشف: الأثر على المديونية = مبلغ الدفعة مرة واحدة (مش الضعف)", () => {
+  const c = card();
+  const base = mk(c, [...purchases, ...pays]);
+  const paid = mk(c, [...purchases, ...pays, payTx("x1", 3000, "2026-12-05")]);
+  const d1 = E.computeCardDebt(base, c, "2026-12-16");
+  const d2 = E.computeCardDebt(paid, c, "2026-12-16");
+  assert.strictEqual(r2(d1 - d2), 3000);
+  const cy = E.buildCardStatementEngine(c, paid, asOf16).cycles.find((x) => x.cycleKey === "2026-12");
+  assert.ok(cy.paymentsAfterStatement <= cy.totalDue + 0.01);
+});
+
+t("الدفعة بعد الكشف أكبر من مبلغه: الأثر = مبلغ الدفعة مرة واحدة، والزيادة متتخصمش تاني كرصيد", () => {
+  const c = card();
+  const base = mk(c, [...purchases, ...pays]);
+  const paid = mk(c, [...purchases, ...pays, payTx("x2", 12000, "2026-12-15")]);
+  const d1 = E.computeCardDebt(base, c, "2026-12-16");
+  const d2 = E.computeCardDebt(paid, c, "2026-12-16");
+  assert.strictEqual(r2(d1 - d2), 12000);
+  const s1 = E.buildCardStatementEngine(c, paid, asOf16);
+  const cy = s1.cycles.find((x) => x.cycleKey === "2026-12");
+  assert.strictEqual(cy.isPaid, true);
+  assert.strictEqual(r2(cy.paymentsAfterStatement), r2(cy.totalDue));
+  assert.strictEqual(r2(cy.creditOut), r2(9989.82 + 12000 - cy.totalDue));
+  const next = s1.cycles.find((x) => x.cycleKey === "2027-01");
+  assert.strictEqual(next.paymentsAfterStatement, 0);
+  assert.strictEqual(r2(next.effectiveClosingBalance), r2(next.totalDue));
 });
 
 console.log(n + " tests passed");
