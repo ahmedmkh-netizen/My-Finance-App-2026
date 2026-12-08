@@ -4085,19 +4085,42 @@ const getCycleRange = (card, cycleKey) => {
         if (startIdx < 0) return false;
         return safeNumber(plan.startYear, 2026) * 12 + startIdx <= od.getFullYear() * 12 + od.getMonth();
       };
+      /* ═══ V93 — عدد الأقساط اللي اتقدمت لحد تاريخ الكشف (بالتاريخ مش بالشهر) ═══
+         القسط بيدخل الكشف لو يوم خصمه (chargeDay) <= يوم الكشف.
+         لو الخطة فيها billedThrough (عدد الأقساط المفوترة) بنستخدمه زي ما هو. */
+      const countBilledInstallments = (plan, statementDate) => {
+        const eff = Math.round(safeNumber(plan.effMonths ?? plan.months, 0));
+        if (!(eff > 0)) return 0;
+        if (plan.billedThrough !== undefined && plan.billedThrough !== null && plan.billedThrough !== "" && Number.isFinite(Number(plan.billedThrough))) {
+          return Math.max(0, Math.min(eff, Math.round(Number(plan.billedThrough))));
+        }
+        const startIdx = getMonthIndex(plan.startMonth);
+        if (startIdx < 0) return 0;
+        const startYear = safeNumber(plan.startYear, 2026);
+        const chargeDay = Math.max(1, Math.min(28, safeNumber(plan.chargeDay, 1)));
+        let billed = 0;
+        for (let k = 0; k < eff; k++) {
+          const y = startYear + Math.floor((startIdx + k) / 12);
+          const m = (startIdx + k) % 12;
+          if (new Date(y, m, chargeDay) > statementDate) break;
+          billed++;
+        }
+        return billed;
+      };
       const computeUnbilledPrincipal = (plans, statementDate, data, card, asOfDate) => {
-        const stmtYM = statementDate.getFullYear() * 12 + statementDate.getMonth();
         let sum = 0;
         (plans || []).forEach((plan) => {
           if (plan.status === "cancelled" || plan.completed) return;
-          const startIdx = getMonthIndex(plan.startMonth);
-          if (startIdx < 0) return;
-          const pStartYM = safeNumber(plan.startYear, 2026) * 12 + startIdx;
-          const eff = plan.effMonths ?? plan.months;
-          const slotsAfter = Math.max(0, eff - Math.max(0, stmtYM - pStartYM + 1));
+          const eff = Math.round(safeNumber(plan.effMonths ?? plan.months, 0));
+          if (!(eff > 0)) return;
+          const billed = countBilledInstallments(plan, statementDate);
+          const slotsAfter = Math.max(0, eff - billed);
           if (slotsAfter <= 0) return;
           if (!planPrincipalInDebt(plan, data, card, asOfDate)) return;
-          sum += Math.min(safeNumber(plan.remainingAmount), slotsAfter * safeNumber(plan.monthlyAmount));
+          const monthly = safeNumber(plan.monthlyAmount);
+          const declared = safeNumber(plan.remainingAmount);
+          const bySlots = slotsAfter * monthly;
+          sum += declared > 0 ? Math.min(declared, bySlots) : bySlots;
         });
         return sum;
       };
@@ -4214,6 +4237,7 @@ const getCycleRange = (card, cycleKey) => {
         }
 
         let runningBalance = openingDebt;
+        let carryCredit = 0; // V93 — رصيد دائن يترحّل للدورة اللي بعدها
         const cycles = [];
 
         sortedKeys.forEach((cycleKey) => {
@@ -4271,13 +4295,23 @@ const getCycleRange = (card, cycleKey) => {
           const closingBalance = openingBalance + purchases - refunds - paymentsInCycle;
           runningBalance = closingBalance;
 
-          // السدادات اللي اتعملت بعد تاريخ الكشف
-          const paymentsAfterStatement = allTxs
+          // ═══ V93 — السداد بيتوزع على أقدم دورة غير مسددة (FIFO) ═══
+          // نافذة السداد: من آخر يوم في الدورة لحد تاريخ الكشف اللي بعده.
+          // أي زيادة عن مبلغ الكشف تترحّل credit للدورة الجديدة.
+          const nextStmtTs = (() => {
+            const n = new Date(statementDate);
+            n.setMonth(n.getMonth() + 1);
+            return n.getTime();
+          })();
+          const paymentsWindow = allTxs
             .filter((t) => {
               const d = parseISODate(t.date);
-              return d && d.getTime() > cycleEndTs && isCardPaymentTx(t, card.id);
+              if (!d || !isCardPaymentTx(t, card.id)) return false;
+              const ts = d.getTime();
+              return ts > cycleEndTs && ts <= Math.min(nextStmtTs, upperTime);
             })
             .reduce((s, t) => s + safeNumber(t.amount), 0);
+          const paymentsAfterStatement = roundMoney(paymentsWindow + carryCredit);
 
           // ═══ V90 FIX #1 — الحد الأدنى الصحيح (5% من غير المقسط + الأقساط) ═══
           // ⚠️ القاعدة: الحد الأدنى = 5% من الرصيد غير المقسط + أقساط الشهر
@@ -4285,10 +4319,8 @@ const getCycleRange = (card, cycleKey) => {
 
           // 1. احسب الرصيد غير المقسط
           // أصل الأقساط اللي لسه ماجاش معادها (مش مطلوب في الكشف ده)
-          const unbilledPrincipal = Math.min(
-            Math.max(0, closingBalance),
-            computeUnbilledPrincipal(instInfo.plans, statementDate, data, card, Math.min(cycleEndTs, upperTime)),
-          );
+          const unbilledRaw = computeUnbilledPrincipal(instInfo.plans, statementDate, data, card, Math.min(cycleEndTs, upperTime));
+          const unbilledPrincipal = Math.min(Math.max(0, closingBalance), unbilledRaw);
 
           // 3 (قبل). أقساط الشهر المستحقة في هذه الدورة
           const installmentsDue = instInfo.plans
@@ -4314,6 +4346,8 @@ const getCycleRange = (card, cycleKey) => {
           // 5ب. مبلغ البنك لو مسجل للدورة دي بياخد الأولوية على التقدير
           const stmtOverride = getStatementOverride(card, cycleKey);
           const totalDue = stmtOverride ? stmtOverride.total : totalDueEstimated;
+          // ═══ V93 — أصل الأقساط أكبر من الرصيد كله = بيانات ناقصة، مش رقم نتخيله ═══
+          const impossibleData = !stmtOverride && unbilledRaw > Math.max(0, closingBalance) + 1;
           const minDue = stmtOverride
             ? roundMoney(Math.min(stmtOverride.min !== null ? stmtOverride.min : minDueEstimated, totalDue))
             : minDueEstimated;
@@ -4332,6 +4366,9 @@ const getCycleRange = (card, cycleKey) => {
           // ✅ تحديد الحالة بدقة
           const isFullyPaid = (totalDue - paymentsAfterStatement) <= 0.01;
           const isMinPaid = paymentsAfterStatement >= (minDue - 0.01);
+          // الزيادة عن الكشف = رصيد دائن يترحّل للدورة اللي بعدها
+          const creditOut = roundMoney(Math.max(0, paymentsAfterStatement - totalDue));
+          carryCredit = creditOut;
 
           let status = "open";
           if (upperTime > cycleEndTs && upperTime > statementTs) status = "closed";
@@ -4349,6 +4386,13 @@ const getCycleRange = (card, cycleKey) => {
             closingBalance, installmentsDueThisCycle, minDue, totalDue, minBase, unbilledPrincipal,
             installmentsDue, nonInstallmentBalance,
             statementOverride: stmtOverride ? stmtOverride.total : null,
+            statementSource: stmtOverride ? "bank" : "estimate",
+            remainingPrincipal: roundMoney(unbilledPrincipal),
+            unbilledRaw: roundMoney(unbilledRaw),
+            impossible: impossibleData,
+            estimateTotal: roundMoney(totalDueEstimated),
+            unexplained: stmtOverride ? roundMoney(totalDue - totalDueEstimated) : null,
+            creditOut,
             financeCharges, lateFee,
             status, daysUntilDue, txCount: cycleTxs.length,
             transactions: cycleTxs,
@@ -4358,6 +4402,21 @@ const getCycleRange = (card, cycleKey) => {
             paymentsAfterStatement,
           });
         });
+
+        /* ═══ V93 — الكشوف تراكمية: لو دورة اتسددت بالكامل، كل اللي قبلها متغطي ═══
+           الباقي من دورة قديمة بيتحول لكشف الدورة اللي بعدها، فلما الأخيرة تتسدد بالكامل
+           معناها إن الباقي القديم اتغطى — منسيبوش ظاهر كأنه لسه مستحق. */
+        for (let i = cycles.length - 1; i >= 1; i--) {
+          const later = cycles[i];
+          const earlier = cycles[i - 1];
+          if (later.effectiveClosingBalance <= 0.01 && later.isPaid && earlier.effectiveClosingBalance > 0.01) {
+            earlier.carrySettledIn = later.cycleKey;
+            earlier.carriedAmount = earlier.effectiveClosingBalance;
+            earlier.effectiveClosingBalance = 0;
+            earlier.isPaid = true;
+            earlier.status = "paid";
+          }
+        }
 
         const closedWithBalance = cycles.filter((c) => c.status === "closed" || c.status === "overdue" || c.status === "partial");
         const openCycles = cycles.filter((c) => c.status === "open");
@@ -15194,18 +15253,15 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
             (data.cards || []).forEach((card) => {
               const pred = computeCardPaymentPrediction(data, card);
               if (!pred || pred.totalMandatory <= 0.01) return;
+              // ═══ V93 — تاريخ الاستحقاق الحقيقي للدورة الجاية.
+              // قبل كده كان بيستبدل الشهر بالشهر المعروض ويسيب اليوم، فتظهر التزامات يناير بتاريخ ديسمبر.
+              // لو الاستحقاق مش في الشهر المعروض، الالتزام ميتعرضش هنا (بيتعرض في شهره).
+              if (!pred.nextDueDate) return;
+              const dueDate = new Date(pred.nextDueDate);
+              if (dueDate.getFullYear() !== selectedYear || dueDate.getMonth() !== monthIdx) return;
               const existingPending = (transactions || []).find(
                 (t) => sameCardId(t.linkedCardId, card.id) && t.status === "pending" && t.month === selectedMonth && (t.year || 2026) === selectedYear && t.category === "الالتزامات البنكية والتمويلية",
               );
-              let dueDate = pred.nextDueDate;
-              if (dueDate) {
-                const d = new Date(dueDate);
-                d.setFullYear(selectedYear);
-                d.setMonth(monthIdx);
-                dueDate = d;
-              } else {
-                dueDate = new Date(selectedYear, monthIdx, 25);
-              }
               items.push({
                 id: `card-${card.id}`, type: "card",
                 label: `💳 ${card.bank} - ${card.name} • ••••${card.last4}`,
