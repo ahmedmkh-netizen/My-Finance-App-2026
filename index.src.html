@@ -3412,7 +3412,10 @@ function getSunTimes(date, lat, lng, fajrAngle, ishaAngle) {
           .map((g) => {
             const chrono = g.list
               .slice()
-              .sort((a, b) => String(a.date || "").localeCompare(String(b.date || "")));
+              .sort((a, b) =>
+                String(a.date || "").localeCompare(String(b.date || "")) ||
+                String(a.time || "00:00").localeCompare(String(b.time || "00:00")) ||
+                String(a.createdAt || "").localeCompare(String(b.createdAt || "")));
             let running = 0;
             const rows = chrono.map((t) => {
               const amount = safeNumber(t.amount);
@@ -5944,7 +5947,7 @@ const getCycleRange = (card, cycleKey) => {
           const enDesc = r.isExpected ? `Expected income — ${who}` : r.isSettle ? `Advance repayment — ${who}` : (simpleEn || `Purchase: ${merchant}`);
           return `
           <tr>
-            <td class="col-date">${escapeHtml(t.date || "")}<div class="desc-sub">${escapeHtml(formatArabicDate(t.date))}</div></td>
+            <td class="col-date">${escapeHtml(t.date || "")}<div class="desc-sub">${escapeHtml(formatArabicDate(t.date))}${t.time ? " · " + escapeHtml(formatTxTimeHM(t.time) || t.time) : ""}</div></td>
             <td class="col-desc">
               <div class="desc-main">${escapeHtml(arDesc)}</div>
               <div class="desc-sub mono" dir="ltr" style="text-align:right">${escapeHtml(enDesc)}</div>
@@ -10991,7 +10994,7 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
                   <div key={r.tx.id} className="flex items-center justify-between py-2" style={{ borderTop: "1px solid var(--border)" }}>
                     <div className="min-w-0 flex-1">
                       <p className="text-[11px] font-bold truncate">{r.isExpected ? "دخل متوقع" : r.isSettle ? "سداد سلفة" : advanceRowAr(r.tx)}</p>
-                      <p className="text-[10px] truncate" style={{ color: "var(--text-muted)" }}>{formatArabicDate(r.tx.date)} • {getMethodLabel(r.tx.method)}{r.isExpected ? " · متوقع — بيخصم من الرصيد" : r.tx.status !== "paid" ? " · معلقة" : ""}{!r.isSettle && !r.isExpected && advanceRowEn(r.tx) ? " · " + advanceRowEn(r.tx) : ""}</p>
+                      <p className="text-[10px] truncate" style={{ color: "var(--text-muted)" }}>{formatArabicDate(r.tx.date)}{formatTxTimeHM(r.tx.time) ? " · " + formatTxTimeHM(r.tx.time) : ""} • {getMethodLabel(r.tx.method)}{r.isExpected ? " · متوقع — بيخصم من الرصيد" : r.tx.status !== "paid" ? " · معلقة" : ""}{!r.isSettle && !r.isExpected && advanceRowEn(r.tx) ? " · " + advanceRowEn(r.tx) : ""}</p>
                     </div>
                     {!r.isSettle && (
                       <button onClick={() => openEdit(r.tx)} className="rounded-full px-2 py-1 text-[10px] font-black flex-shrink-0" style={{ background: "var(--bg-muted)", color: "var(--text-muted)" }}>✏️</button>
