@@ -4976,11 +4976,24 @@ const getCycleRange = (card, cycleKey) => {
          تعارض = نفس الحركة اتعدلت على الجهاز وعلى السحابة من آخر مزامنة، والقيم مختلفة عن الأساس وعن بعض.
          الدمج بيكمل زي ما هو (الأحدث updatedAt يكسب)، لكن النسخة الخسرانة بتتحفظ في __conflicts عشان ترجع.
          إضافة حركة جديدة أو تعديل ناحية واحدة مش تعارض. */
+      /* V95 — مقارنة قانونية: ترتيب المفاتيح مالوش أي علاقة بالمحتوى.
+         فايرستور بيرجّع حقول الصف بترتيب مختلف عن الترتيب المحلي، وJSON.stringify
+         كان بيعتبر الصفين مختلفين لمجرد اختلاف الترتيب → تعارض وهمي على كل حفظ. */
+      const canonJSON = (v) => {
+        if (Array.isArray(v)) return "[" + v.map(canonJSON).join(",") + "]";
+        if (v && typeof v === "object") {
+          return "{" + Object.keys(v).sort()
+            .filter((k) => v[k] !== undefined)
+            .map((k) => JSON.stringify(k) + ":" + canonJSON(v[k])).join(",") + "}";
+        }
+        return JSON.stringify(v === undefined ? null : v);
+      };
+      const sameRow = (x, y) => canonJSON(x) === canonJSON(y);
       const SYNC_ROW_KEYS = ["transactions"];
       const detectSaveConflicts = (base, local, remote) => {
         const out = [];
         const arr = (d, k) => (Array.isArray(d && d[k]) ? d[k] : []);
-        const same = (x, y) => JSON.stringify(x) === JSON.stringify(y);
+        const same = sameRow;
         SYNC_ROW_KEYS.forEach((k) => {
           const baseMap = new Map(arr(base, k).map((t) => [t && t.id, t]));
           const localMap = new Map(arr(local, k).map((t) => [t && t.id, t]));
@@ -16415,6 +16428,151 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
       };
 
       /* ═══════════════ V90 — ADMIN VIEW (merged) ═══════════════ */
+      /* ═══ V95 — سجل التعارضات: كل نسخة خسرت في الدمج محفوظة في __conflicts، ومن هنا ترجع ═══ */
+      const ConflictsContent = memo(({ addNotification, dispatch }) => {
+        const [rows, setRows] = useState(null);
+        const [busy, setBusy] = useState("");
+        const [err, setErr] = useState("");
+        const docRef = useMemo(() => db.collection(FIREBASE_DOC_PATH.collection).doc(FIREBASE_DOC_PATH.doc), []);
+
+        const load = useCallback(() => {
+          setRows(null); setErr("");
+          docRef.get({ source: "server" }).then((snap) => {
+            const raw = snap && snap.exists ? (snap.data() || {}) : {};
+            const list = Array.isArray(raw.__conflicts) ? raw.__conflicts.slice().reverse() : [];
+            const txById = new Map((raw.transactions || []).filter((t) => t && t.id).map((t) => [t.id, t]));
+            setRows(list.map((c) => ({ ...c, current: txById.get(c.id) || null })));
+          }).catch((e) => { setErr(e && e.message ? e.message : "فشل تحميل السجل"); setRows([]); });
+        }, [docRef]);
+        useEffect(() => { load(); }, [load]);
+
+        const restore = useCallback((c) => {
+          const keptIsLocal = sameRow(c.current, c.local);
+          const other = keptIsLocal ? c.remote : c.local;
+          const otherLabel = keptIsLocal ? "السحابة" : "الجهاز";
+          setBusy(c.id + "|" + c.detectedAt);
+          db.runTransaction(async (transaction) => {
+            const snap = await transaction.get(docRef);
+            const raw = snap.data() || {};
+            const txs = Array.isArray(raw.transactions) ? raw.transactions.slice() : [];
+            const idx = txs.findIndex((t) => t && t.id === c.id);
+            if (idx < 0) throw new Error("الحركة مش موجودة في المستند دلوقتي.");
+            const now = txs[idx];
+            if (!sameRow(now, c.local) && !sameRow(now, c.remote)) {
+              throw new Error("الحركة اتعدلت بعد التعارض — مش هدوس فوق التعديل الجديد.");
+            }
+            const before = now;
+            txs[idx] = { ...other, updatedAt: new Date().toISOString() };
+            const log = Array.isArray(raw.__conflictsLog) ? raw.__conflictsLog.slice(-49) : [];
+            log.push({ id: c.id, at: new Date().toISOString(), by: "restore", from: otherLabel, before, after: txs[idx] });
+            const conflicts = (Array.isArray(raw.__conflicts) ? raw.__conflicts : []).map((x) =>
+              (x && x.id === c.id && x.detectedAt === c.detectedAt) ? { ...x, resolvedAt: new Date().toISOString() } : x);
+            transaction.set(docRef, { transactions: txs, __conflicts: conflicts, __conflictsLog: log }, { merge: true });
+          }).then(() => {
+            addNotification({ type: "success", title: "تم الرجوع للنسخة التانية", message: "الرجوع اتسجل في سجل التعارضات." });
+            load();
+          }).catch((e) => {
+            addNotification({ type: "error", title: "مش هينفع نرجّع", message: e && e.message ? e.message : "خطأ غير متوقع" });
+          }).finally(() => setBusy(""));
+        }, [docRef, addNotification, load]);
+
+        const amountLine = (t) => {
+          if (!t) return "—";
+          const parts = [];
+          if (t.status) parts.push(t.status === "paid" ? "معتمدة" : t.status === "pending" ? "معلقة" : t.status);
+          if (t.amount !== undefined && t.amount !== null && t.amount !== "") parts.push(fmt(t.amount) + " ج.م");
+          return parts.join(" · ") || "—";
+        };
+        const metaLine = (t) => {
+          if (!t) return "";
+          const parts = [];
+          if (t.date) parts.push(t.date);
+          if (t.method) parts.push(getMethodLabel(t.method));
+          return parts.join(" · ");
+        };
+        const VersionBox = ({ label, tx }) => (
+          <div className="rounded-xl p-2" style={{ background: "#F5F6FB" }}>
+            <p className="text-[10px]" style={{ color: "var(--text-muted)" }}>{label}</p>
+            <p className="text-xs font-black tabular">{amountLine(tx)}</p>
+            {metaLine(tx) ? <p className="text-[10px]" style={{ color: "var(--text-muted)" }}>{metaLine(tx)}</p> : null}
+          </div>
+        );
+
+        if (rows === null) {
+          return <div className="card p-6 text-center text-xs" style={{ color: "var(--text-muted)" }}>بنقرأ سجل التعارضات…</div>;
+        }
+        if (err) {
+          return <div className="card p-6 text-center text-xs text-red-600">{err}</div>;
+        }
+        const open = rows.filter((r) => !r.resolvedAt);
+        const headerCard = (
+          <div className="card p-3 flex items-center justify-between">
+            <div>
+              <p className="font-black text-sm">سجل التعارضات</p>
+              <p className="text-[10px]" style={{ color: "var(--text-muted)" }}>
+                {rows.length} مدخل · {open.length} لسه قابل للرجوع
+              </p>
+            </div>
+            <button onClick={load} className="btn btn-secondary text-[11px] py-1.5 px-3"><History size={12} /> تحديث</button>
+          </div>
+        );
+        if (rows.length === 0) {
+          return (
+            <div className="space-y-3">
+              {headerCard}
+              <div className="card p-6 text-center">
+                <ShieldCheck size={28} className="mx-auto mb-2" style={{ color: "var(--success)" }} />
+                <p className="font-black text-sm">مفيش أي تعارض محفوظ</p>
+                <p className="text-[11px] mt-1" style={{ color: "var(--text-muted)" }}>
+                  لو حصل تعارض في الحفظ، النسخة اللي خسرت هتظهر هنا وترجعها بضغطة.
+                </p>
+              </div>
+            </div>
+          );
+        }
+        return (
+          <div className="space-y-3">
+            {headerCard}
+            {rows.map((c) => {
+              const keptIsLocal = sameRow(c.current, c.local);
+              const other = keptIsLocal ? c.remote : c.local;
+              const otherLabel = keptIsLocal ? "السحابة" : "الجهاز";
+              const key = c.id + "|" + c.detectedAt;
+              const changedSince = c.current && !sameRow(c.current, c.local) && !sameRow(c.current, c.remote);
+              return (
+                <div key={key} className="card p-3 space-y-2">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="font-black text-xs truncate">{(c.current && c.current.description) || (c.local && c.local.description) || c.id}</p>
+                      <p className="text-[10px]" style={{ color: "var(--text-muted)" }}>
+                        {c.detectedAt ? new Date(c.detectedAt).toLocaleString("ar-EG") : ""} · {c.id}
+                      </p>
+                    </div>
+                    {c.resolvedAt && <span className="badge badge-success text-[10px]">تم الرجوع</span>}
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <VersionBox label="المحفوظ دلوقتي" tx={c.current} />
+                    <VersionBox label={"النسخة التانية (" + otherLabel + ")"} tx={other} />
+                  </div>
+                  {c.resolvedAt ? null : changedSince ? (
+                    <p className="text-[10px] text-amber-600">الحركة اتعدلت بعد التعارض — مش هدوس فوق التعديل الجديد.</p>
+                  ) : (
+                    <button
+                      onClick={() => restore(c)}
+                      disabled={busy === key}
+                      className="btn text-[11px] py-2 w-full"
+                      style={{ background: "linear-gradient(135deg, #635BFF 0%, #4A42E5 100%)", color: "white" }}
+                    >
+                      <History size={12} /> {busy === key ? "بنرجّع…" : "رجّع النسخة التانية"}
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        );
+      });
+
       const AdminView = memo((props) => {
         const [tab, setTab] = useState("health");
 
@@ -16423,20 +16581,24 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
             <PageHeader icon={<ShieldCheck size={20} />} title="الإدارة" subtitle="صحة البيانات + التكرارات + السجل" />
 
             <div className="sub-tab-switcher">
-              <button onClick={() => setTab("health")} className={`sub-tab-btn ${tab === "health" ? "active" : ""}`}>
-                <ShieldCheck size={14} /> صحة البيانات
+              <button onClick={() => setTab("health")} className={`sub-tab-btn ${tab === "health" ? "active" : ""}`} style={{ whiteSpace: "nowrap" }}>
+                صحة البيانات
               </button>
-              <button onClick={() => setTab("duplicates")} className={`sub-tab-btn ${tab === "duplicates" ? "active" : ""}`}>
-                <Filter size={14} /> التكرارات
+              <button onClick={() => setTab("duplicates")} className={`sub-tab-btn ${tab === "duplicates" ? "active" : ""}`} style={{ whiteSpace: "nowrap" }}>
+                التكرارات
               </button>
-              <button onClick={() => setTab("activity")} className={`sub-tab-btn ${tab === "activity" ? "active" : ""}`}>
-                <History size={14} /> سجل النشاط
+              <button onClick={() => setTab("activity")} className={`sub-tab-btn ${tab === "activity" ? "active" : ""}`} style={{ whiteSpace: "nowrap" }}>
+                سجل النشاط
+              </button>
+              <button onClick={() => setTab("conflicts")} className={`sub-tab-btn ${tab === "conflicts" ? "active" : ""}`} style={{ whiteSpace: "nowrap" }}>
+                التعارضات
               </button>
             </div>
 
             {tab === "health" && <DataHealthContent {...props} />}
             {tab === "duplicates" && <DuplicatesContent {...props} />}
             {tab === "activity" && <ActivityContent {...props} />}
+            {tab === "conflicts" && <ConflictsContent {...props} />}
           </div>
         );
       });
@@ -19062,7 +19224,7 @@ const handleToggleAutoReminders = useCallback((v) => {
                   addNotification({
                     type: "warning",
                     title: `⚠️ تعارض في الحفظ: ${saveConflicts.length} حركة`,
-                    message: "نفس الحركة اتعدلت على جهاز تاني. اللي اتحفظ هو الأحدث، والنسخة التانية محفوظة في سجل التعارضات وممكن ترجعها.",
+                    message: "نفس الحركة اتعدلت على جهاز تاني. اللي اتحفظ هو الأحدث، والنسخة التانية محفوظة عندنا وممكن نرجّعها لو طلبت — قوللي وأنا أرجّعها.",
                     duration: 8000,
                   });
                 }
