@@ -76,4 +76,24 @@ t("الحقل مش بيغيّر مديونية الكارت", () => {
   const d1 = mk(c1, [...purchases, ...pays]), d2 = mk(c2, [...purchases, ...pays]);
   assert.strictEqual(r2(E.computeCardDebt(d1, c1, "2026-12-07")), r2(E.computeCardDebt(d2, c2, "2026-12-07")));
 });
+t("الرصيد المتبقي = صافي بعد خصم القسط والرصيد الدائن (تعريف مثبت)", () => {
+  const est = card(), over = card({ statementOverrides: { "2026-12": 9934.54 } });
+  for (const c of [est, over]) {
+    const st = E.buildCardStatementEngine(c, mk(c, [...purchases, ...pays]), asOf);
+    for (const cy of st.cycles) {
+      assert.strictEqual(r2(cy.effectiveClosingBalance), r2(Math.max(0, cy.totalDue - cy.paymentsAfterStatement)));
+    }
+    const open = st.cycles.find((x) => !x.isPaid && x.effectiveClosingBalance > 0);
+    if (open) assert.ok(r2(open.effectiveClosingBalance) < r2(open.totalDue));
+  }
+});
+
+t("زيادة السداد عن الكشف: الرصيد صفر والزيادة رصيد دائن", () => {
+  const c = card({ statementOverrides: { "2026-12": 500 } });
+  const st = E.buildCardStatementEngine(c, mk(c, [...purchases, ...pays]), asOf);
+  const cy = st.cycles.find((x) => x.cycleKey === "2026-12");
+  assert.strictEqual(r2(cy.effectiveClosingBalance), 0);
+  assert.ok(r2(cy.creditOut) > 0);
+});
+
 console.log(n + " tests passed");
