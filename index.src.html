@@ -3937,10 +3937,32 @@ function getSunTimes(date, lat, lng, fajrAngle, ishaAngle) {
           .reduce((a, t) => a + safeNumber(t.amount), 0);
       };
 
+      /* ═══ V92 — الأصل الحقيقي للخطة ═══
+         الخطط القديمة كانت بتخزّن الإجمالي (شامل الفايدة) في totalAmount والأصل في financedTotal.
+         لو financedTotal أصغر من totalAmount، يبقى totalAmount مش الأصل — نرجّع الأصل المسجّل. */
+      const getPlanPrincipal = (plan) => {
+        const total = safeNumber(plan?.totalAmount);
+        const fee = safeNumber(plan?.adminFee || 0);
+        const interest = getPlanInterestTotal(plan);
+        // لو الخطة عليها فايدة وجدول الأقساط (شهور × قسط) أصغر من المبلغ + الفايدة،
+        // يبقى المبلغ المسجّل كان شامل الفايدة أصلاً — الأصل = جدول الأقساط − الرسوم − الفايدة.
+        if (interest > 0.005) {
+          const months = Math.round(safeNumber(plan?.months));
+          const monthly = safeNumber(plan?.monthlyAmount);
+          const schedule = months > 0 && monthly > 0 ? months * monthly : 0;
+          if (schedule > 0 && schedule < total + fee + interest - 0.5) {
+            const principal = schedule - fee - interest;
+            if (principal > 0) return principal;
+          }
+        }
+        return total;
+      };
+
       const getPlanFinancedTotal = (plan) => {
         // ═══ V90: الرسوم الإدارية جزء من إجمالي التقسيط ═══
         // ═══ V91 — الفايدة المسجّلة على الخطة جزء من الإجمالي كمان ═══
-        const base = safeNumber(plan?.totalAmount);
+        // ═══ V92 — الأساس هو الأصل الحقيقي (مش الإجمالي القديم) عشان الفايدة ما تتضاعفش ═══
+        const base = getPlanPrincipal(plan);
         const fee = safeNumber(plan?.adminFee || 0);
         return base + fee + getPlanInterestTotal(plan);
       };
@@ -13180,7 +13202,24 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
       const InstallmentPlanModal = memo(({ card, data, onClose, dispatch, saveHistory, addNotification, editingPlan = null }) => {
         const isEdit = !!editingPlan;
 
-        const [totalAmount, setTotalAmount] = useState(isEdit ? String(editingPlan.totalAmount) : "");
+        // ═══ V92 — الخطة القديمة: المبلغ المسجّل شامل الفايدة، فنبدأ بالأصل الحقيقي ═══
+        const legacyPrincipal = isEdit
+          ? (() => {
+              const total = safeNumber(editingPlan.totalAmount);
+              const fee = safeNumber(editingPlan.adminFee || 0);
+              const interest = safeNumber(editingPlan.interestTotal || 0);
+              if (!(interest > 0.005)) return null;
+              const months = Math.round(safeNumber(editingPlan.months));
+              const monthly = safeNumber(editingPlan.monthlyAmount);
+              const schedule = months > 0 && monthly > 0 ? months * monthly : 0;
+              if (schedule > 0 && schedule < total + fee + interest - 0.5) {
+                const principal = schedule - fee - interest;
+                if (principal > 0) return principal;
+              }
+              return null;
+            })()
+          : null;
+        const [totalAmount, setTotalAmount] = useState(isEdit ? String(legacyPrincipal != null ? legacyPrincipal : safeNumber(editingPlan.totalAmount)) : "");
         const [months, setMonths] = useState(isEdit ? String(editingPlan.months) : "12");
         const [startMonth, setStartMonth] = useState(isEdit ? editingPlan.startMonth : getDefaultMonthYear().month);
         const [startYear, setStartYear] = useState(isEdit ? editingPlan.startYear : getDefaultMonthYear().year);
@@ -13244,6 +13283,16 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
           : 0;
         const financedAmount = roundMoney(parsedTotal + adminFee + interestTotal);
         const monthlyAmount = parsedTotal > 0 ? roundMoney(financedAmount / parsedMonths) : 0;
+
+        // ═══ V92 — منع ازدواج الفايدة على خطة قديمة (totalAmount كان شامل الفايدة) ═══
+        if (isEdit && interestTotal > 0.005 && legacyPrincipal != null &&
+            Math.abs(parsedTotal - safeNumber(editingPlan.totalAmount)) < 0.01) {
+          addNotification({
+            type: "error", title: "⚠️ تحقق",
+            message: "المبلغ ده هو الإجمالي القديم شامل الفايدة — اكتب الأصل " + fmt(legacyPrincipal),
+          });
+          return;
+        }
 
         const isNewPurchase = selectedTxIds.size === 0;
 
@@ -13536,6 +13585,11 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
                     <p className="text-[9px] mt-1" style={{ color: "var(--text-muted)" }}>
                       الفايدة محسوبة مرة واحدة جوه الخطة، وبتتسجل شهريًا كبند «فايدة قسط» على نفس الكارت — مش هتتحسب مرتين.
                     </p>
+                    {legacyPrincipal != null && parsedInterestPct > 0 && (
+                      <p className="text-[9px] mt-1 font-bold" style={{ color: "var(--warning)" }}>
+                        الخطة دي قديمة: الإجمالي المسجّل {fmt(safeNumber(editingPlan.totalAmount))} كان شامل الفايدة — بنحسب على الأصل {fmt(legacyPrincipal)}.
+                      </p>
+                    )}
                     {planPayment > 0 && amortizedPayment > 0 && Math.abs(planPayment - amortizedPayment) > 0.005 && (
                       <p className="text-[9px] mt-1" style={{ color: "var(--warning)" }}>
                         القسط المحسوب من النسبة {fmt(amortizedPayment)} — بنستخدم قسط البنك {fmt(planPayment)}.
@@ -13712,7 +13766,7 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
                           </p>
                           {getPlanInterestTotal(plan) > 0.005 && (
                             <p className="text-[9px] mt-0.5" style={{ color: "var(--text-secondary)" }}>
-                              الأصل <strong className="money tabular">{fmt(plan.totalAmount)}</strong> · فايدة{" "}
+                              الأصل <strong className="money tabular">{fmt(getPlanPrincipal(plan))}</strong> · فايدة{" "}
                               <strong className="money tabular" style={{ color: "var(--warning)" }}>{fmt(getPlanInterestTotal(plan))}</strong>
                               {safeNumber(plan.interestPct) > 0 ? ` (${plan.interestPct}% ${plan.interestPeriod === "annual" ? "سنوي" : "شهري"})` : ""}
                               {" "}· الإجمالي <strong className="money tabular">{fmt(getPlanFinancedTotal(plan))}</strong>
