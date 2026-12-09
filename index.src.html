@@ -6328,15 +6328,26 @@ const getCycleRange = (card, cycleKey) => {
         const totalReceivables = receivables.reduce((s, l) => s + l.remaining, 0);
 
         const payablesRows = payables.map((loan) => {
+          const totalCnt = safeNumber(loan.totalInstallments);
+          const cntAsOf = loan.installmentsAsOf ? parseISODate(loan.installmentsAsOf) : null;
+          const paidAfterAsOf = (data?.transactions || []).filter((t) => {
+            if (t.linkedLoanId !== loan.id || t.status !== "paid") return false;
+            const td = parseISODate(t.date);
+            return !!td && (!cntAsOf || td > cntAsOf);
+          }).length;
+          const paidCnt = totalCnt > 0 ? Math.min(totalCnt, safeNumber(loan.paidInstallments) + paidAfterAsOf) : 0;
+          const cntTxt = totalCnt > 0 ? ` · ${paidCnt} من ${totalCnt} قسط` : "";
           const pct =
-            safeNumber(loan.totalAmount) > 0
-              ? (safeNumber(loan.totalPaid) / safeNumber(loan.totalAmount)) * 100
-              : 0;
+            totalCnt > 0
+              ? (paidCnt / totalCnt) * 100
+              : safeNumber(loan.totalAmount) > 0
+                ? (safeNumber(loan.totalPaid) / safeNumber(loan.totalAmount)) * 100
+                : 0;
           return `
             <tr>
               <td class="col-desc">
                 <div class="desc-main">${escapeHtml(loan.name)}</div>
-                <div class="desc-sub">يوم ${loan.dueDay || 1} · قسط شهري ${fmt(loan.monthlyInstallment)} ج.م${loan.paused ? ' · <span style="color:#D97706">موقوف</span>' : ""}</div>
+                <div class="desc-sub">يوم ${loan.dueDay || 1} · قسط شهري ${fmt(loan.monthlyInstallment)} ج.م${cntTxt}${loan.paused ? ' · <span style="color:#D97706">موقوف</span>' : ""}</div>
               </td>
               <td class="col-balance">${fmt(loan.totalAmount)}</td>
               <td class="col-amount credit">${fmt(loan.totalPaid)}</td>
@@ -14507,7 +14518,17 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
                 </h3>
                 {payables.map((loan) => {
                   const isPaid = loan.remaining <= 0;
-                  const pct = loan.totalAmount > 0 ? (loan.totalPaid / loan.totalAmount) * 100 : 0;
+                  const totalCnt = safeNumber(loan.totalInstallments);
+                  const cntAsOf = loan.installmentsAsOf ? parseISODate(loan.installmentsAsOf) : null;
+                  const paidAfterAsOf = transactions.filter((t) => {
+                    if (t.linkedLoanId !== loan.id || t.status !== "paid") return false;
+                    const td = parseISODate(t.date);
+                    return !!td && (!cntAsOf || td > cntAsOf);
+                  }).length;
+                  const paidCnt = totalCnt > 0 ? Math.min(totalCnt, safeNumber(loan.paidInstallments) + paidAfterAsOf) : 0;
+                  const pct = totalCnt > 0
+                    ? (paidCnt / totalCnt) * 100
+                    : loan.totalAmount > 0 ? (loan.totalPaid / loan.totalAmount) * 100 : 0;
                   const debtClass = isPaid ? "text-emerald-600" : "text-red-600";
                   return (
                     <div key={loan.id} className="card py-3">
@@ -14518,7 +14539,7 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
                           </div>
                           <div className="min-w-0">
                             <h4 className="font-bold text-xs truncate">{loan.name}</h4>
-                            <p className="text-[10px] font-semibold" style={{ color: "var(--text-muted)" }}>{"يوم " + loan.dueDay}</p>
+                            <p className="text-[10px] font-semibold" style={{ color: "var(--text-muted)" }}>{"يوم " + loan.dueDay + (totalCnt > 0 ? " · " + paidCnt + " من " + totalCnt + " قسط" : "")}</p>
                           </div>
                         </div>
                         <button onClick={() => dispatch({ type: "SET_EDITING_LOAN", payload: loan })} className="btn btn-ghost p-1">
@@ -21526,7 +21547,7 @@ useEffect(() => {
                           <input type="text" inputMode="decimal" className="input-field text-sm" value={editingLoan.monthlyInstallment} onChange={(e) => dispatch({ type: "SET_EDITING_LOAN", payload: { ...editingLoan, monthlyInstallment: e.target.value } })} />
                         </div>
                       </div>
-                      {editingLoan.isReceivable && (
+                      {(editingLoan.isReceivable || !editingLoan.autoMonthly) && (
                         <div className="grid grid-cols-2 gap-3">
                           <div>
                             <label className="text-[11px] font-bold" style={{ color: "var(--text-muted)" }}>إجمالي الأقساط</label>
