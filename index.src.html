@@ -5580,8 +5580,11 @@ const getCycleRange = (card, cycleKey) => {
           if (!plan || !plan.id || (plan.status && plan.status !== "active")) return;
           if (plan.autoInterest === false) return;
           if (!(getPlanInterestTotal(plan) > 0.005) && !(safeNumber(plan.interestPct) > 0)) return;
-          const sIdx = getMonthIndex(plan.startMonth);
-          const sYear = Number(plan.startYear);
+          /* بداية جدول الفايدة: اختياري interestStartMonth/interestStartYear (لما أول فايدة عند البنك تسبق شهر أول قسط).
+             الافتراضي = شهر بداية الخطة، وجدول الأقساط نفسه ما بيتأثرش. */
+          const hasOwnStart = plan.interestStartMonth && getMonthIndex(plan.interestStartMonth) >= 0 && Number(plan.interestStartYear) > 0;
+          const sIdx = hasOwnStart ? getMonthIndex(plan.interestStartMonth) : getMonthIndex(plan.startMonth);
+          const sYear = hasOwnStart ? Number(plan.interestStartYear) : Number(plan.startYear);
           const n = Math.round(Number(plan.months));
           if (sIdx < 0 || !(sYear > 0) || !(n > 0)) return;
           const card = (data.cards || []).find((c) => sameCardId(c.id, plan.cardId));
