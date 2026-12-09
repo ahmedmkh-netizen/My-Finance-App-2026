@@ -3036,6 +3036,53 @@ function getSunTimes(date, lat, lng, fajrAngle, ishaAngle) {
       const INSTALLMENT_DUE_SOURCE = "installment-due";
       const isInstallmentDueTx = (t) => !!t && t.source === INSTALLMENT_DUE_SOURCE;
 
+      /* ═══ V91 — فايدة خطة التقسيط ═══
+         الخطة بتسجّل الأصل (totalAmount) + الرسوم (adminFee) + الفايدة (interestTotal) = الإجمالي.
+         الفايدة بتتسجل مرة واحدة جوه الخطة، وبتتحوّل لبنود شهرية معلّقة (source="installment-interest") — مفيش حساب مزدوج:
+         الإجمالي بيتحسب من الأصل + الفايدة، والبنود الشهرية بتسجّل نفس الفايدة على دفعات عشان تطابق كشف البنك. */
+      const INSTALLMENT_INTEREST_SOURCE = "installment-interest";
+      const isInstallmentInterestTx = (t) => !!t && t.source === INSTALLMENT_INTEREST_SOURCE;
+      const getPlanInterestTotal = (plan) => safeNumber(plan?.interestTotal || 0);
+
+      /* النسبة الشهرية: بتتحل من أرقام الخطة نفسها (الأصل + القسط + عدد الأشهر) عشان تطابق كشف البنك بالقرش.
+         لو مفيش قسط مسجّل، بنستخدم النسبة اللي المستخدم كتبها. */
+      const solvePlanMonthlyRate = (plan) => {
+        const principal = safeNumber(plan?.totalAmount);
+        const payment = safeNumber(plan?.monthlyAmount);
+        const n = Math.round(Number(plan?.months));
+        const pct = safeNumber(plan?.interestPct);
+        if (!(principal > 0) || !(n > 0)) return 0;
+        if (payment > 0 && payment * n > principal + 0.005) {
+          let lo = 0, hi = 1;
+          for (let k = 0; k < 60; k++) {
+            const mid = (lo + hi) / 2;
+            const f = mid <= 1e-9 ? principal / n : (principal * mid) / (1 - Math.pow(1 + mid, -n));
+            if (f < payment) lo = mid; else hi = mid;
+          }
+          return (lo + hi) / 2;
+        }
+        if (pct > 0) return plan?.interestPeriod === "annual" ? pct / 1200 : pct / 100;
+        return 0;
+      };
+
+      /* جدول الفايدة الشهرية: فايدة الشهر = رصيد الأصل في أول الشهر × النسبة الشهرية. */
+      const buildPlanInterestSchedule = (plan) => {
+        const principal = safeNumber(plan?.totalAmount);
+        const n = Math.round(Number(plan?.months));
+        const payment = safeNumber(plan?.monthlyAmount);
+        const rate = solvePlanMonthlyRate(plan);
+        if (!(principal > 0) || !(n > 0) || !(rate > 0)) return [];
+        const out = [];
+        let balance = principal;
+        for (let m = 0; m < n && balance > 0.005; m++) {
+          const interest = roundMoney(balance * rate);
+          out.push({ no: m + 1, interest, balanceBefore: balance });
+          const principalPart = Math.max(0, (payment > 0 ? payment : principal / n) - interest);
+          balance = Math.max(0, roundMoney(balance - principalPart));
+        }
+        return out;
+      };
+
       /* ═══ رمضان — عرض فقط ═══
          تواريخ تقديرية (أم القرى/التقويم الموحّد، ±يوم حسب الرؤية المحلية). الغرض تلوين الشهر وعرض الهلال
          في شاشات الشهور والتقارير. ما بتغيّرش أي رقم ولا تصنيف ولا حساب. */
@@ -3892,9 +3939,10 @@ function getSunTimes(date, lat, lng, fajrAngle, ishaAngle) {
 
       const getPlanFinancedTotal = (plan) => {
         // ═══ V90: الرسوم الإدارية جزء من إجمالي التقسيط ═══
+        // ═══ V91 — الفايدة المسجّلة على الخطة جزء من الإجمالي كمان ═══
         const base = safeNumber(plan?.totalAmount);
         const fee = safeNumber(plan?.adminFee || 0);
-        return base + fee;
+        return base + fee + getPlanInterestTotal(plan);
       };
 
       const computeInstallmentProgress = (plan, asOfDate = new Date(), data = null) => {
@@ -5285,6 +5333,9 @@ const getCycleRange = (card, cycleKey) => {
           let updatedPlan = { ...plan };
           if (updatedPlan.adminFee === undefined) updatedPlan.adminFee = 0;
           if (updatedPlan.adminFeePct === undefined) updatedPlan.adminFeePct = 0;
+          if (updatedPlan.interestTotal === undefined) updatedPlan.interestTotal = 0;
+          if (updatedPlan.interestPct === undefined) updatedPlan.interestPct = 0;
+          if (updatedPlan.interestPeriod === undefined) updatedPlan.interestPeriod = "monthly";
 
           if (updatedPlan.isNewPurchase !== undefined) return updatedPlan;
 
@@ -5419,7 +5470,7 @@ const getCycleRange = (card, cycleKey) => {
           if (!(months > 0) || !(monthly > 0) || sIdx < 0 || !(sYear > 0)) return;
           const card = (data.cards || []).find((c) => sameCardId(c.id, plan.cardId));
           if (!card) return;
-          const financed = safeNumber(plan.totalAmount) + safeNumber(plan.adminFee);
+          const financed = safeNumber(plan.totalAmount) + safeNumber(plan.adminFee) + getPlanInterestTotal(plan);
           const progress = computeInstallmentProgress(
             { ...plan, months, monthlyAmount: monthly, startYear: sYear },
             now, data,
@@ -5485,6 +5536,78 @@ const getCycleRange = (card, cycleKey) => {
         return {
           ...data,
           transactions: sortTransactions([...newTxs, ...baseTx]),
+          materializedRecurring: materialized,
+        };
+      };
+
+      /* ═══ توليد فايدة القسط الشهرية تلقائيًا (Month.Interest) ═══
+         لكل خطة عليها فايدة: صف معلّق واحد لكل شهر حل ميعاده، بمبلغ = رصيد الأصل في أول الشهر × النسبة الشهرية.
+         منع التكرار: معرّف ثابت int-<planId>-<YYYY-MM> + مفتاح materializedRecurring + تخطي أي صف فايدة يدوي موجود لنفس الشهر. */
+      const materializeInterestRows = (data, asOfDateStr) => {
+        const plans = data?.cardInstallments;
+        if (!Array.isArray(plans) || plans.length === 0) return null;
+        const now = asOfDateStr ? (parseISODate(asOfDateStr) || new Date(asOfDateStr)) : new Date();
+        const todayTs = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+        const permanentDeleted = new Set(data.deletedTxIds || []);
+        const existing = (data.transactions || []).filter((t) => !permanentDeleted.has(t.id));
+        const materialized = { ...(data.materializedRecurring || {}) };
+        const newTxs = [];
+        const pad = (n) => String(n).padStart(2, "0");
+
+        plans.forEach((plan) => {
+          if (!plan || !plan.id || (plan.status && plan.status !== "active")) return;
+          if (plan.autoInterest === false) return;
+          if (!(getPlanInterestTotal(plan) > 0.005) && !(safeNumber(plan.interestPct) > 0)) return;
+          const sIdx = getMonthIndex(plan.startMonth);
+          const sYear = Number(plan.startYear);
+          const n = Math.round(Number(plan.months));
+          if (sIdx < 0 || !(sYear > 0) || !(n > 0)) return;
+          const card = (data.cards || []).find((c) => sameCardId(c.id, plan.cardId));
+          if (!card) return;
+          const schedule = buildPlanInterestSchedule(plan);
+          if (schedule.length === 0) return;
+          const cd = Number(plan.chargeDay);
+          schedule.forEach((row, idx) => {
+            if (!(row.interest > 0.005)) return;
+            const ym = sYear * 12 + sIdx + idx;
+            const y = Math.floor(ym / 12), mi = ym % 12;
+            const lastDay = new Date(y, mi + 1, 0).getDate();
+            const day = cd >= 1 && cd <= 31 ? Math.min(cd, lastDay) : lastDay;
+            if (new Date(y, mi, day).getTime() > todayTs) return;
+            const mName = ALL_MONTHS[mi];
+            const matKey = `int_${plan.id}_${y}-${mName}`;
+            if (materialized[matKey]) return;
+            const id = `int-${plan.id}-${y}-${pad(mi + 1)}`;
+            if (existing.some((t) => t && t.id === id)) return;
+            const monthPrefix = `${y}-${pad(mi + 1)}`;
+            const manualDup = existing.some((t) =>
+              t && t.status !== "void" && sameCardId(t.linkedCardId, card.id) &&
+              String(t.date || "").slice(0, 7) === monthPrefix &&
+              t.source !== INSTALLMENT_INTEREST_SOURCE &&
+              (/فايدة|فوائد|interest/i.test(String(t.description || "")) ||
+                (String(t.category || "").includes("رسوم بنكية") && Math.abs(safeNumber(t.amount) - row.interest) < 0.5)),
+            );
+            if (manualDup) { materialized[matKey] = true; return; }
+            newTxs.push({
+              id,
+              type: "expense", subType: "withdrawal", kind: KIND.FINANCIAL,
+              amount: row.interest, method: getCardMethod(card), status: "pending",
+              category: "رسوم بنكية شهرية",
+              description: `فايدة قسط ${plan.note || "خطة تقسيط"} (${row.no} من ${n})`,
+              date: `${y}-${pad(mi + 1)}-${pad(day)}`,
+              month: mName, monthIndex: mi, year: y,
+              affectsCash: false, linkedCardId: card.id, affectsCardDebt: true,
+              source: INSTALLMENT_INTEREST_SOURCE, installmentPlanId: plan.id, installmentNo: row.no,
+              createdAt: new Date().toISOString(),
+            });
+            materialized[matKey] = true;
+          });
+        });
+
+        if (newTxs.length === 0) return null;
+        return {
+          ...data,
+          transactions: sortTransactions([...newTxs, ...existing]),
           materializedRecurring: materialized,
         };
       };
@@ -5631,7 +5754,8 @@ const getCycleRange = (card, cycleKey) => {
       const applyMaterialization = (data, asOfDateStr) => {
         const recurringUpdated = materializeRecurringItems(data, asOfDateStr);
         const instUpdated = materializeInstallmentRows(recurringUpdated || data, asOfDateStr);
-        const updated = instUpdated || recurringUpdated;
+        const intUpdated = materializeInterestRows(instUpdated || recurringUpdated || data, asOfDateStr);
+        const updated = intUpdated || instUpdated || recurringUpdated;
         if (!updated) return null;
         const permanentDeleted = new Set(data.deletedTxIds || []);
         const filteredTx = updated.transactions.filter(
@@ -13063,6 +13187,10 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
         const [note, setNote] = useState(isEdit ? (editingPlan.note || "") : "");
         const [initialPaid, setInitialPaid] = useState(isEdit ? String(editingPlan.paidAmount || "") : "");
         const [adminFeePct, setAdminFeePct] = useState(isEdit ? String(editingPlan.adminFeePct || 0) : "0");
+        const [interestPct, setInterestPct] = useState(isEdit ? String(editingPlan.interestPct || "") : "");
+        const [interestPeriod, setInterestPeriod] = useState(isEdit ? (editingPlan.interestPeriod || "monthly") : "monthly");
+        const [actualInstallment, setActualInstallment] = useState(isEdit ? String(editingPlan.actualInstallment || "") : "");
+        const [autoInterest, setAutoInterest] = useState(isEdit ? editingPlan.autoInterest !== false : true);
 
         const lockedLinkedIds = useMemo(
           () => new Set(Array.isArray(editingPlan?.linkedTxIds) ? editingPlan.linkedTxIds : []),
@@ -13094,10 +13222,27 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
         const parsedTotal = parseNumberInput(totalAmount);
         const parsedMonths = Math.max(1, Math.min(60, parseInt(months, 10) || 12));
         const parsedAdminFeePct = Math.max(0, parseNumberInput(adminFeePct));
+        const parsedInterestPct = Math.max(0, parseNumberInput(interestPct));
+        const parsedActualInstallment = Math.max(0, parseNumberInput(actualInstallment));
 
         // ═══ V90 — الرسوم الإدارية جزء من إجمالي التقسيط ═══
         const adminFee = roundMoney(parsedTotal * (parsedAdminFeePct / 100));
-        const financedAmount = parsedTotal + adminFee;
+
+        // ═══ V91 — فايدة القسط: الأصل + الرسوم + الفايدة = الإجمالي ═══
+        // لو المستخدم كتب القسط الفعلي من البنك، هو اللي يحكم (أقرب رقم للكشف)، وإلا بنحسب القسط من النسبة.
+        const monthlyRateInput = parsedInterestPct > 0
+          ? (interestPeriod === "annual" ? parsedInterestPct / 1200 : parsedInterestPct / 100)
+          : 0;
+        const amortizedPayment = (parsedTotal > 0 && monthlyRateInput > 0)
+          ? roundMoney((parsedTotal * monthlyRateInput) / (1 - Math.pow(1 + monthlyRateInput, -parsedMonths)))
+          : 0;
+        const planPayment = parsedActualInstallment > 0
+          ? roundMoney(parsedActualInstallment)
+          : amortizedPayment;
+        const interestTotal = (parsedInterestPct > 0 || parsedActualInstallment > 0)
+          ? Math.max(0, roundMoney(planPayment * parsedMonths - parsedTotal - adminFee))
+          : 0;
+        const financedAmount = roundMoney(parsedTotal + adminFee + interestTotal);
         const monthlyAmount = parsedTotal > 0 ? roundMoney(financedAmount / parsedMonths) : 0;
 
         const isNewPurchase = selectedTxIds.size === 0;
@@ -13142,6 +13287,11 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
               totalAmount: roundMoney(parsedTotal),
               adminFeePct: parsedAdminFeePct,
               adminFee,
+              interestPct: parsedInterestPct,
+              interestPeriod,
+              interestTotal,
+              actualInstallment: parsedActualInstallment || 0,
+              autoInterest: (parsedInterestPct > 0 || parsedActualInstallment > 0) ? autoInterest : false,
               months: parsedMonths,
               monthlyAmount,
               startMonth,
@@ -13183,6 +13333,11 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
             totalAmount: roundMoney(parsedTotal),
             adminFeePct: parsedAdminFeePct,
             adminFee,
+            interestPct: parsedInterestPct,
+            interestPeriod,
+            interestTotal,
+            actualInstallment: parsedActualInstallment || 0,
+            autoInterest: (parsedInterestPct > 0 || parsedActualInstallment > 0) ? autoInterest : false,
             months: parsedMonths, monthlyAmount,
             startMonth, startYear: safeNumber(startYear, 2026),
             note: note.trim(), status: "active", paidAmount: newPaidAmount,
@@ -13330,6 +13485,70 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
                 </p>
               </div>
 
+              {/* ═══ V91 — فايدة القسط ═══ */}
+              <div className="p-3 rounded-xl" style={{ background: "var(--bg-muted)", border: "1px solid var(--border-subtle)" }}>
+                <div className="flex items-center justify-between mb-2 flex-wrap gap-2">
+                  <label className="text-[11px] font-black" style={{ color: "var(--text-muted)" }}>فايدة على القسط؟</label>
+                  <div className="flex gap-1">
+                    {[["none", "بدون"], ["monthly", "شهري"], ["annual", "سنوي"]].map(([k, label]) => {
+                      const hasInterest = parsedInterestPct > 0 || parsedActualInstallment > 0;
+                      const active = k === "none" ? !hasInterest : (hasInterest && interestPeriod === k);
+                      return (
+                        <button
+                          key={k} type="button"
+                          onClick={() => {
+                            if (k === "none") { setInterestPct(""); setActualInstallment(""); }
+                            else setInterestPeriod(k);
+                          }}
+                          className={`quick-chip text-[9px] py-1 px-2 ${active ? "active bg-[color:var(--accent)] text-white" : ""}`}
+                        >{label}</button>
+                      );
+                    })}
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="text-[10px] font-bold block mb-1" style={{ color: "var(--text-muted)" }}>
+                      نسبة الفايدة % ({interestPeriod === "annual" ? "سنوي" : "شهري"})
+                    </label>
+                    <input
+                      type="text" inputMode="decimal"
+                      className="input-field input-num text-sm text-center font-black"
+                      value={interestPct} onChange={(e) => setInterestPct(e.target.value)} placeholder="0.00"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-bold block mb-1" style={{ color: "var(--text-muted)" }}>القسط من البنك (اختياري)</label>
+                    <input
+                      type="text" inputMode="decimal"
+                      className="input-field input-num text-sm text-center font-black"
+                      value={actualInstallment} onChange={(e) => setActualInstallment(e.target.value)} placeholder="104.30"
+                    />
+                  </div>
+                </div>
+                {(parsedInterestPct > 0 || parsedActualInstallment > 0) && parsedTotal > 0 && (
+                  <div className="mt-2 p-2 rounded-lg space-y-0.5" style={{ background: "var(--bg-card)" }}>
+                    <div className="flex justify-between text-[10px] font-bold"><span>الأصل</span><span className="money tabular">{fmt(parsedTotal)}</span></div>
+                    <div className="flex justify-between text-[10px] font-bold"><span>رسوم إدارية</span><span className="money tabular">{fmt(adminFee)}</span></div>
+                    <div className="flex justify-between text-[10px] font-black" style={{ color: "var(--warning)" }}><span>الفايدة ({parsedMonths} شهر)</span><span className="money tabular">{fmt(interestTotal)}</span></div>
+                    <div className="flex justify-between text-[11px] font-black pt-1" style={{ borderTop: "1px dashed var(--border-subtle)" }}><span>الإجمالي</span><span className="money tabular">{fmt(financedAmount)}</span></div>
+                    <div className="flex justify-between text-[11px] font-black" style={{ color: "var(--accent)" }}><span>القسط</span><span className="money tabular">{fmt(monthlyAmount)}</span></div>
+                    <p className="text-[9px] mt-1" style={{ color: "var(--text-muted)" }}>
+                      الفايدة محسوبة مرة واحدة جوه الخطة، وبتتسجل شهريًا كبند «فايدة قسط» على نفس الكارت — مش هتتحسب مرتين.
+                    </p>
+                    {planPayment > 0 && amortizedPayment > 0 && Math.abs(planPayment - amortizedPayment) > 0.005 && (
+                      <p className="text-[9px] mt-1" style={{ color: "var(--warning)" }}>
+                        القسط المحسوب من النسبة {fmt(amortizedPayment)} — بنستخدم قسط البنك {fmt(planPayment)}.
+                      </p>
+                    )}
+                  </div>
+                )}
+                <label className="flex items-center gap-2 mt-2 text-[10px] font-bold" style={{ color: "var(--text-secondary)" }}>
+                  <input type="checkbox" checked={autoInterest} onChange={(e) => setAutoInterest(e.target.checked)} />
+                  تسجيل الفايدة الشهرية تلقائيًا (بند «فايدة قسط» معلّق كل شهر)
+                </label>
+              </div>
+
               <div>
                 <label className="text-[11px] font-black block mb-2" style={{ color: "var(--text-muted)" }}>المبلغ المدفوع مسبقاً (اختياري)</label>
                 <input
@@ -13364,7 +13583,7 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
                   <p className="text-[11px] font-bold" style={{ color: "var(--accent)" }}>القسط الشهري</p>
                   <p className="text-2xl font-black money tabular" style={{ color: "var(--accent)" }}>{fmt(monthlyAmount)}</p>
                   <p className="text-[10px] mt-1" style={{ color: "var(--text-secondary)" }}>
-                    {fmt(parsedTotal)} + {fmt(adminFee)} رسوم ÷ {parsedMonths} شهر = {fmt(financedAmount)} ج.م
+                    {fmt(parsedTotal)} أصل{adminFee > 0 ? ` + ${fmt(adminFee)} رسوم` : ""}{interestTotal > 0 ? ` + ${fmt(interestTotal)} فايدة` : ""} ÷ {parsedMonths} شهر = {fmt(financedAmount)} ج.م
                   </p>
                 </div>
               )}
@@ -13491,6 +13710,28 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
                           <p className="text-[9px] mt-0.5" style={{ color: "var(--text-muted)" }}>
                             {plan.startMonth} {plan.startYear} • {plan.months} شهر • {fmt(plan.monthlyAmount)} ج.م/شهر
                           </p>
+                          {getPlanInterestTotal(plan) > 0.005 && (
+                            <p className="text-[9px] mt-0.5" style={{ color: "var(--text-secondary)" }}>
+                              الأصل <strong className="money tabular">{fmt(plan.totalAmount)}</strong> · فايدة{" "}
+                              <strong className="money tabular" style={{ color: "var(--warning)" }}>{fmt(getPlanInterestTotal(plan))}</strong>
+                              {safeNumber(plan.interestPct) > 0 ? ` (${plan.interestPct}% ${plan.interestPeriod === "annual" ? "سنوي" : "شهري"})` : ""}
+                              {" "}· الإجمالي <strong className="money tabular">{fmt(getPlanFinancedTotal(plan))}</strong>
+                            </p>
+                          )}
+                          {(() => {
+                            const irows = (data.transactions || []).filter(
+                              (t) => t && t.source === INSTALLMENT_INTEREST_SOURCE && t.installmentPlanId === plan.id,
+                            );
+                            if (irows.length === 0) return null;
+                            const last = irows.slice().sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")))[0];
+                            return (
+                              <p className="text-[9px] mt-0.5" style={{ color: "var(--text-muted)" }}>
+                                فايدة {last.month}: <strong className="money tabular">{fmt(last.amount)}</strong> —{" "}
+                                {last.status === "paid" ? "معتمدة" : last.status === "pending" ? "بانتظار الاعتماد" : last.status}
+                                {irows.length > 1 ? ` · ${irows.length} بند` : ""}
+                              </p>
+                            );
+                          })()}
                         </div>
                         <div className="flex gap-1 flex-shrink-0">
                           {!isCancelled && (
