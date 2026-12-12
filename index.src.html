@@ -15655,6 +15655,27 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
             });
           }
 
+          /* ═══ V95 — الصفوف المعلقة الفردية (المصروفات) تظهر في التوقعات (أحمد 12/12) ═══
+             بنضم المصروفات المعلقة اللي مش داخلة في بند فوق:
+             - سداد الكروت جاي من قسم الكروت، وأقساط القروض من قسم القروض، وأقساط الخطط من محرك الأقساط.
+             - التحويلات الداخلية ودفتر هاني مستبعدين بـclassifyFlow زي باقي حسابات التطبيق.
+             - الدخل المعلق بيتحسب أصلًا في totals.pendingIncome، فمش بنضمه هنا (منعًا للتكرار).
+             - فوايد الخطط (installment-interest) مستبعدة لأنها جزء من التزام الكارت. */
+          (transactions || []).forEach((t) => {
+            if (!t || t.status === "paid") return;
+            if (t.month !== selectedMonth || (t.year || 2026) !== selectedYear) return;
+            if (t.source === "installment-interest") return;
+            const flow = classifyFlow(t, transactions);
+            if (flow !== FLOW.CASH_EXPENSE && flow !== FLOW.CARD_SPENDING) return;
+            items.push({
+              id: `pend-${t.id}`, type: "expense",
+              label: `💸 ${t.description || t.category || "معلق"}`,
+              amount: safeNumber(t.amount), dueDate: t.date, urgency: "normal",
+              existingPendingId: t.id, method: t.method || "cash",
+              category: t.category, sourceRecurringId: t.sourceRecurringId || undefined,
+            });
+          });
+
           return items;
         }, [data, transactions, recurringItems, updatedLoans, selectedYear, selectedMonth, includeCards, includeLoans, includeRecurring]);
 
