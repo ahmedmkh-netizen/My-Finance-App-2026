@@ -7929,8 +7929,9 @@ const getCycleRange = (card, cycleKey) => {
         </header>
       ));
 
-      /* ═══════════════ DUE ALERTS (بطاقات + قروض + valU + محل هاني) ═══════════════
-         بيرجّع كل الالتزامات اللي استحقاقها فات أو قرّب (خلال DUE_SOON_DAYS يوم) عشان الشريط يعرضها. */
+      /* ═══════════════ DUE ALERTS (بطاقات + قروض + valU) ═══════════════
+         بيرجّع كل الالتزامات اللي استحقاقها فات أو قرّب (خلال DUE_SOON_DAYS يوم) عشان الشريط يعرضها.
+         محل هاني مستبعد: ده حساب جاري بيتقفل آخر الشهر، مش فاتورة لها يوم استحقاق. */
       const DUE_SOON_DAYS = 5;
       const buildDueAlerts = (data, todayISO, soonDays) => {
         const soon = soonDays === undefined ? DUE_SOON_DAYS : soonDays;
@@ -7988,12 +7989,6 @@ const getCycleRange = (card, cycleKey) => {
             if (amount > 0.01) out.push({ id: "valu", kind: "valu", title: "أقساط valU", amount, dueISO: earliest, daysLeft });
           }
         }
-        /* ٤) مستحق محل هاني: مفيش تاريخ استحقاق، فهو مستحق حالًا */
-        const hanyRows = (data?.transactions || []).filter((t) => t && t.method === HANY_TAB_METHOD && t.status !== "paid");
-        if (hanyRows.length) {
-          const amount = hanyRows.reduce((s2, t) => s2 + safeNumber(t.amount), 0);
-          if (amount > 0.01) out.push({ id: "hany", kind: "hany", title: "مستحق محل هاني", amount, dueISO: todayISO || getLocalISODate(), daysLeft: 0 });
-        }
         return out.sort((a, b) => a.daysLeft - b.daysLeft);
       };
 
@@ -8022,7 +8017,7 @@ const getCycleRange = (card, cycleKey) => {
             : `⏳ فاضل ${soonest} ${soonest === 1 ? "يوم" : "أيام"} على أقرب سداد · ${fmt(total)} ج.م`;
         const statusText = (d) => (d < 0 ? `متأخر ${Math.abs(d)} يوم` : d === 0 ? "مستحق اليوم" : `فاضل ${d} ${d === 1 ? "يوم" : "أيام"}`);
         const statusColor = (d) => (d < 0 ? "#DC2626" : d === 0 ? "#D97706" : "#0F766E");
-        const kindLabel = (k) => (k === "card" ? "بطاقة" : k === "loan" ? "قرض" : k === "valu" ? "valU" : "محل هاني");
+        const kindLabel = (k) => (k === "card" ? "بطاقة" : k === "loan" ? "قرض" : "valU");
         const openItem = (it) => {
           setSheetOpen(false);
           if (it.card) { dispatch({ type: "SET_VIEWING_CARD_STATEMENT", payload: it.card }); return; }
