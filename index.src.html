@@ -7015,6 +7015,30 @@ const getCycleRange = (card, cycleKey) => {
         });
         return hit ? { id: hit.id, label: hit.description || hit.category || "" , byRef: !!ref } : null;
       };
+      /* تكرار محتمل: حركة مسجلة يدويًا بنفس المبلغ ونفس الحساب/الكارت في نفس اليوم (أو اليوم اللي قبله/بعده).
+         مش بنعتبرها تكرار مؤكد (المرجع هو الحكم)، بس بنسيبها للمستخدم بدل ما نضيفها تلقائي. */
+      const smsFindPossibleDuplicate = (res, txs, method) => {
+        if (!res || !res.ok) return null;
+        const amount = safeNumber(res.amount);
+        if (!(amount > 0)) return null;
+        const dr = parseISODate(res.date);
+        if (!dr) return null;
+        const hit = (txs || []).find((t) => {
+          if (!t || t.source === "void") return false;
+          /* الصفوف المستوردة من رسالة بنك عندها مرجع/نص رسالة — دول شغل smsFindDuplicate */
+          if (t.smsRef || t.smsRawText) return false;
+          if (Math.abs(safeNumber(t.amount) - amount) >= 0.005) return false;
+          const dt = parseISODate(t.date);
+          if (!dt || Math.abs(dt.getTime() - dr.getTime()) > 86400000) return false;
+          const sameCard =
+            (res.last4 && String(t.cardLast4 || "") === String(res.last4)) ||
+            (res.linkedCardId && t.linkedCardId === res.linkedCardId);
+          const sameAccount = !!method && t.method === method;
+          return !!(sameCard || sameAccount);
+        });
+        if (!hit) return null;
+        return { id: hit.id, label: hit.description || hit.category || "", date: hit.date, amount: safeNumber(hit.amount) };
+      };
       /* مطابقة الرصيد: رصيد التطبيق قبل − المبلغ − الرسوم لازم يساوي رصيد الرسالة */
       const smsBalanceCheck = (prevBalance, amount, fee, smsBalance) => {
         const diff = Math.round((safeNumber(prevBalance) - safeNumber(amount) - safeNumber(fee) - safeNumber(smsBalance)) * 100) / 100;
@@ -17685,8 +17709,10 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
             } else if (res.method) method = res.method;
             else if (res.accountRef && aliases[res.accountRef]) method = aliases[res.accountRef];
             const unknownAccount = !method;
+            /* تكرار محتمل (حركة مسجلة يدويًا بنفس المبلغ والحساب) — مش بنحفظها تلقائي، بنسيبها له */
+            const possibleDup = dup ? null : smsFindPossibleDuplicate(res, data.transactions || [], method);
             return {
-              raw: msg, parsed: res, dup, include: !dup, method, unknownAccount, remember: false,
+              raw: msg, parsed: res, dup, possibleDup, include: !dup && !possibleDup, method, unknownAccount, remember: false,
               category: "", amount: res.amount > 0 ? String(res.amount) : "", date: res.date || "", fee: "", recipient: "",
             };
           });
@@ -17772,7 +17798,7 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
                 const p = it.parsed;
                 const c = checks[i];
                 const isRefOut = !!p.ref && p.type === "expense";
-                const tone = it.dup ? "bg-red-50 dark:bg-red-950/30" : p.ok ? "bg-emerald-50 dark:bg-emerald-950/30" : "bg-amber-50 dark:bg-amber-950/30";
+                const tone = it.dup ? "bg-red-50 dark:bg-red-950/30" : it.possibleDup ? "bg-amber-50 dark:bg-amber-950/30" : p.ok ? "bg-emerald-50 dark:bg-emerald-950/30" : "bg-amber-50 dark:bg-amber-950/30";
                 return (
                   <div key={i} className="space-y-2 pt-3 animate-fadeIn" style={{ borderTop: "1px solid var(--border-subtle)" }}>
                     <div className={`p-3 rounded-lg ${tone}`}>
@@ -17780,10 +17806,10 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
                         <div className="flex items-center gap-2">
                           {it.dup ? (<AlertTriangle size={16} className="text-red-600" />) : p.ok ? (<CheckCircle2 size={16} className="text-emerald-600" />) : (<AlertTriangle size={16} className="text-amber-600" />)}
                           <span className="font-black text-sm">
-                            {items.length > 1 ? `${i + 1} من ${items.length} · ` : ""}{it.dup ? "مكررة" : p.ok ? (isRefOut ? "تحويل صادر" : "تم استخراج البيانات") : "استخراج جزئي"}
+                            {items.length > 1 ? `${i + 1} من ${items.length} · ` : ""}{it.dup ? "مكررة" : it.possibleDup ? "ممكن تكون مكررة" : p.ok ? (isRefOut ? "تحويل صادر" : "تم استخراج البيانات") : "استخراج جزئي"}
                           </span>
                         </div>
-                        {it.dup && (
+                        {(it.dup || it.possibleDup) && (
                           <button type="button" className="text-[11px] font-black" style={{ color: it.include ? "var(--danger, #b91c1c)" : "var(--accent)" }}
                             onClick={() => patch(i, { include: !it.include })}>{it.include ? "تخطي" : "احفظها برضه"}</button>
                         )}
@@ -17801,6 +17827,11 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
                       {it.dup && (
                         <p className="text-[10px] mt-2 leading-relaxed font-bold" style={{ color: "var(--text-secondary)" }}>
                           {it.dup.byRef ? "المرجع ده متسجل بالفعل" : "عملية مشابهة موجودة بالفعل"}: "{it.dup.label}". اتخطيت الرسالة دي تلقائياً.
+                        </p>
+                      )}
+                      {it.possibleDup && (
+                        <p className="text-[10px] mt-2 leading-relaxed font-bold" style={{ color: "var(--text-secondary)" }}>
+                          فيه حركة مسجلة بنفس المبلغ ({fmt(it.possibleDup.amount)} ج.م) يوم {it.possibleDup.date}: "{it.possibleDup.label}". اتخطيت لحد ما تتأكد إنها مش هي — دوس «احفظها برضه» لو الرسالة دي عملية تانية.
                         </p>
                       )}
                       {p.notes.length > 0 && (
