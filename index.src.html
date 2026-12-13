@@ -1145,6 +1145,9 @@
       .lux-badge--pending { background: linear-gradient(135deg, rgba(217, 119, 6, 0.15), rgba(217, 119, 6, 0.08)); color: #B45309; border: 1px solid rgba(217, 119, 6, 0.15); }
       .dark .lux-badge--pending { background: linear-gradient(135deg, rgba(251, 191, 36, 0.18), rgba(251, 191, 36, 0.08)); color: #FBBF24; border-color: rgba(251, 191, 36, 0.2); }
       .lux-badge--locked { background: rgba(100, 116, 139, 0.1); color: #64748B; }
+      .lux-badge--plan { background: rgba(99, 91, 255, 0.12); color: #4A42E5; border: 1px solid rgba(99, 91, 255, 0.18); }
+      .dark .lux-badge--plan { background: rgba(139, 133, 255, 0.18); color: #A5A0FF; border-color: rgba(139, 133, 255, 0.25); }
+      .lux-tx__plan-hint { color: #4A42E5; font-weight: 800; }
       .lux-card__body { padding: 4px 18px 18px; border-top: 1px solid rgba(10, 22, 40, 0.04); animation: luxSlideDown 0.4s cubic-bezier(0.16, 1, 0.3, 1); }
       .dark .lux-card__body { border-top-color: rgba(148, 163, 184, 0.06); }
       .lux-day-divider { display: flex; align-items: center; justify-content: space-between; padding: 12px 4px 8px; margin-top: 4px; margin-bottom: 4px; position: relative; }
@@ -3042,6 +3045,12 @@ function getSunTimes(date, lat, lng, fajrAngle, ishaAngle) {
          بيزوّد "المسدّد" في الخطة بس لما يتعتمد (paid). */
       const INSTALLMENT_DUE_SOURCE = "installment-due";
       const isInstallmentDueTx = (t) => !!t && t.source === INSTALLMENT_DUE_SOURCE;
+
+      /* صف قسط الخطة مش مطالبة مستقلة — هو جوه مديونية الكارت أصلاً.
+         فمش بيتحسب في عدادات «معلق» ولا إجمالي معلقات الفئة، وبيظهر في سجل الحركات
+         تحت فلتر «📅 تقسيط» بس، وبشارة توضّح إنه ضمن المديونية (أحمد 13/12). */
+      const PLAN_INSTALLMENT_BADGE = "📅 قسط ضمن خطة التقسيط";
+      const PLAN_INSTALLMENT_HINT = "مش مطالبة إضافية — جوه مديونية الكارت";
 
       /* ═══ V91 — فايدة خطة التقسيط ═══
          الخطة بتسجّل الأصل (totalAmount) + الرسوم (adminFee) + الفايدة (interestTotal) = الإجمالي.
@@ -6644,7 +6653,8 @@ const getCycleRange = (card, cycleKey) => {
             (t) =>
               t.category === category &&
               t.month === selectedMonth &&
-              (t.year || 2026) === selectedYear,
+              (t.year || 2026) === selectedYear &&
+              !isInstallmentDueTx(t),
           )
           .sort(compareTransactions);
 
@@ -9901,7 +9911,8 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
         onApproveAll, onDeleteAll, pendingDeleteIds, addNotification, dispatch,
       }) {
         const total = useMemo(() => items.reduce((s, t) => s + safeNumber(t.amount), 0), [items]);
-        const pendingCount = useMemo(() => items.filter((t) => t.status !== "paid").length, [items]);
+        /* عدّاد «معلق» على الكارت مش بيعد صفوف أقساط الخطط — دي ضمن المديونية مش مطالبة */
+        const pendingCount = useMemo(() => items.filter((t) => t.status !== "paid" && !isInstallmentDueTx(t)).length, [items]);
         const count = items.length;
         const color = CATEGORY_COLORS[category] || "#635BFF";
         const icon = getCategoryIcon(category);
@@ -9996,6 +10007,9 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
                               <HanySettleBadge tx={t} />
                               <CardPaymentBadge tx={t} />
                               <CardForecastBadge tx={t} />
+                              {isInstallmentDueTx(t) && (
+                                <span className="lux-badge lux-badge--plan">{PLAN_INSTALLMENT_BADGE}</span>
+                              )}
                             </div>
                             <div className="lux-tx__sub">
                               {time && <span>{time}</span>}
@@ -10003,6 +10017,12 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
                               {member && <span>{member.name}</span>}
                               <span className="lux-card__meta-dot" />
                               <span>{getPaymentMethodShort(t.method)}</span>
+                              {isInstallmentDueTx(t) && (
+                                <>
+                                  <span className="lux-card__meta-dot" />
+                                  <span className="lux-tx__plan-hint">{PLAN_INSTALLMENT_HINT}</span>
+                                </>
+                              )}
                             </div>
                           </div>
                           <div dir="ltr" className={`lux-tx__amount ${t.type === "income" ? "lux-tx__amount--income" : "lux-tx__amount--expense"}`} style={{ unicodeBidi: "isolate" }}>
@@ -10055,7 +10075,7 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          onApproveAll(items.filter((t) => t.status !== "paid"));
+                          onApproveAll(items.filter((t) => t.status !== "paid" && !isInstallmentDueTx(t)));
                         }}
                         className="lux-btn lux-btn--primary"
                       >
@@ -10225,6 +10245,7 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
           if (showHanyOnly) arr = arr.filter((t) => isHanyPurchaseTx(t) || isHanySettleTx(t) || isHanyRefund(t));
           if (showCardPaymentsOnly) arr = arr.filter((t) => t.source === "card-payment-plan" || (t.linkedCardId && isCardPaymentTx(t, t.linkedCardId)));
           if (showInstallmentsOnly) arr = arr.filter((t) => !!t.installmentPlanId);
+          else arr = arr.filter((t) => !isInstallmentDueTx(t));
           if (showCardForecastOnly) arr = arr.filter((t) => t.source === "card-forecast");
           if (dateFrom) arr = arr.filter((t) => t.date >= dateFrom);
           if (dateTo) arr = arr.filter((t) => t.date <= dateTo);
@@ -11655,7 +11676,8 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
             .filter((t) =>
               t.category === category &&
               t.month === selectedMonth &&
-              (t.year || 2026) === selectedYear
+              (t.year || 2026) === selectedYear &&
+              !isInstallmentDueTx(t)
             )
             .sort(compareTransactions),
           [transactions, category, selectedMonth, selectedYear],
