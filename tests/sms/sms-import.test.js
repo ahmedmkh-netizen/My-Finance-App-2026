@@ -12,7 +12,7 @@ const def = (name) => {
 const a = src.indexOf("// SMS_IMPORT_START"), b = src.indexOf("// SMS_IMPORT_END");
 const code = ["const getLocalISODate=()=>'2026-12-05';", 'const ACCOUNT_KEYS=["cib_savings","aaib_savings","cash","fawry","etisalat"];',
   ...["safeNumber", "roundMoney", "parseISODate", "toEnglishDigits", "parseNumberInput", "CARD_LAST4_MAP", "parseBankSms"].map(def), src.slice(a, b),
-  "return {parseBankSms,smsSplitMessages,smsFindDuplicate,smsBalanceCheck,smsSuggestFee,smsComputeChecks,smsBuildRows};"].join("\n");
+  "return {parseBankSms,smsSplitMessages,smsFindDuplicate,smsFindPossibleDuplicate,smsBalanceCheck,smsSuggestFee,smsComputeChecks,smsBuildRows};"].join("\n");
 const L = new Function(code)();
 let n = 0; const ok = (c, m) => { assert(c, m); n++; console.log("PASS " + m); };
 
@@ -80,4 +80,16 @@ ok(rows[1].amount === 0.5 && rows[1].category === "رسوم تحويلات" && r
 ok(L.smsBuildRows(it1, ctx(true)).every((x) => x.status === "paid"), "approve box ticked = paid");
 ok(L.smsBuildRows({ ...it1, fee: "" }, ctx(false)).length === 1, "no fee row when fee is empty");
 ok(L.smsFindDuplicate(L.parseBankSms(S1), rows, S1), "rows we build are detected as duplicates of the same SMS later");
+// 8) التكرار المحتمل (حركة مسجلة يدويًا بنفس المبلغ) — بنسيبها للمستخدم، مش بنحفظها تلقائي
+const manual = [{ id: "m1", description: "تحويل إلى ميس نورهان - Instapay", amount: "120", date: "2026-12-12", method: "aaib_savings", type: "expense", status: "paid" }];
+const ipn = L.parseBankSms("Transfer reference #d050bfbc of EGP 120.00 has been debited from your account 1001-01 through IPN on 12/12/2026 at 17:57, your available balance is 5158.50.");
+let poss = L.smsFindPossibleDuplicate(ipn, manual, "aaib_savings");
+ok(poss && poss.id === "m1" && poss.amount === 120, "manual row with the same amount, account and day is flagged as a possible duplicate");
+ok(!L.smsFindPossibleDuplicate(ipn, manual, "cib_savings"), "same amount on a different account is not flagged");
+ok(!L.smsFindPossibleDuplicate(L.parseBankSms("Transfer reference #d050bfbc of EGP 121.00 has been debited from your account 1001-01 through IPN on 12/12/2026 at 17:57, your available balance is 5157.50."), manual, "aaib_savings"), "different amount is not flagged");
+ok(!L.smsFindPossibleDuplicate(ipn, [{ ...manual[0], date: "2026-12-08" }], "aaib_savings"), "more than a day apart is not flagged");
+ok(!L.smsFindPossibleDuplicate(ipn, [{ ...manual[0], smsRef: "d050bfbc" }], "aaib_savings"), "rows imported from an SMS are left to the reference check");
+ok(!L.smsFindPossibleDuplicate(ipn, [{ ...manual[0], source: "void" }], "aaib_savings"), "void rows are ignored");
+ok(L.smsFindPossibleDuplicate(L.parseBankSms(card), [{ id: "c2", amount: "14.04", date: "2026-11-26", cardLast4: "9352", method: "cib_card" }], "cib_card"), "same amount, card and day is flagged on a card too");
+ok(!L.smsFindDuplicate(ipn, manual, ipn.rawText), "the confirmed-duplicate check still ignores it (no reference match)");
 console.log("\nall " + n + " passed");
