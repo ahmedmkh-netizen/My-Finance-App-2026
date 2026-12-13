@@ -74,12 +74,11 @@ out = run(() => null, { transactions: [
 ] }, "2026-12-28");
 ok(out.length === 1 && out[0].kind === "valu" && out[0].daysLeft === 4 && Math.abs(out[0].amount - 1066) < 0.01, "valU sums the rows on the nearest date only");
 
-// 4) محل هاني: مستحق حالًا
+// 4) محل هاني مستبعد: حساب جاري بيتقفل آخر الشهر، مش فاتورة باستحقاق يومي
 out = run(() => null, { transactions: [
   { status: "pending", method: "hany_tab", amount: 85 }, { status: "pending", method: "hany_tab", amount: 10 },
-  { status: "paid", method: "hany_tab", amount: 45 },
 ] });
-ok(out.length === 1 && out[0].kind === "hany" && out[0].daysLeft === 0 && Math.abs(out[0].amount - 95) < 0.01, "hany ledger sums unpaid purchases and is due today");
+ok(out.length === 0, "hany ledger is not part of the due alerts");
 
 // 5) الترتيب: الأكثر تأخرًا الأول
 out = run((c) => ({ totalMandatory: 100, nextDueDateISO: c.id === 1 ? "2026-12-14" : "2026-12-10" }), { cards: [card, { ...card, id: 2 }] });
