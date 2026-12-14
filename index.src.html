@@ -4607,10 +4607,16 @@ const getCycleRange = (card, cycleKey) => {
         const isStatementBasePaid = statementBalance <= 0.01;
         const isStatementPaid = totalMandatory <= 0.01 && activePlans.length > 0;
 
+        /* رصيد دائن على الكارت = الدفعات اللي اتعملت بعد إصدار الكشف وزيادة عن إجماليه.
+           لما الكشف يتسدد بالكامل، الرصيد ده بيقلل اللي محتاج يتدفع الشهر الجاي،
+           عشان رقم «التنبؤ بالسداد» يطابق الجدول والحركات (أحمد 14/12). */
+        const statementCredit = currentStatement
+          ? Math.max(0, roundMoney(paymentsAfterStatement - currentStatement.totalDue))
+          : 0;
         if (isStatementPaid) {
           const nextMonthTotal = activePlans.reduce((s, p) => s + safeNumber(p.monthlyAmount), 0);
-          totalMandatory = nextMonthTotal;
-          minPayment = nextMonthTotal;
+          totalMandatory = Math.max(0, roundMoney(nextMonthTotal - statementCredit));
+          minPayment = totalMandatory;
           installmentsThisMonth = nextMonthTotal;
         }
 
@@ -4701,6 +4707,7 @@ const getCycleRange = (card, cycleKey) => {
           minBase,
           minPayment,
           totalMandatory,
+          statementCredit,
           paymentsAfterStatement,
           nextCycleEstimate,
           nextCycleDueDate,
