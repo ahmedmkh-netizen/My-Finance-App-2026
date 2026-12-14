@@ -4542,6 +4542,8 @@ const getCycleRange = (card, cycleKey) => {
          المستخدم = مشتريات الكارت الفرعي المدفوعة − مرتجعاته، من بداية الدورة المفتوحة
          (نفس نقطة تصفير البنك)، والباقي = الحد − المستخدم. */
       const getSubCardLimits = (card) => (card && typeof card.subCardLimits === "object" && card.subCardLimits) || {};
+      /* اسم حامل الكارت الفرعي (اختياري): card.subCardHolders = { "2014": "shimaa aly" } */
+      const getSubCardHolders = (card) => (card && typeof card.subCardHolders === "object" && card.subCardHolders) || {};
       const computeSubCardUsage = (data, card) => {
         const subs = Array.isArray(card?.subCardLast4) ? card.subCardLast4.map(String) : [];
         if (!subs.length) return [];
@@ -14035,6 +14037,7 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
 
         /* حدود الكروت الفرعية: الحد بيتسجل مرة واحدة وبيتحفظ على الكارت نفسه */
         const subUsage = useMemo(() => (card ? computeSubCardUsage(data, card) : []), [card, data]);
+        const subHolders = useMemo(() => getSubCardHolders(card), [card]);
         const saveSubCardLimit = (last4, raw) => {
           const v = parseNumberInput(raw);
           const limits = { ...getSubCardLimits(card) };
@@ -14333,7 +14336,12 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
                           {subUsage.map((sc) => (
                             <div key={sc.last4}>
                               <div className="flex items-center justify-between gap-2">
-                                <span className="text-[11px] font-black font-mono" dir="ltr">••••{sc.last4}</span>
+                                <span className="flex items-center gap-1.5 min-w-0">
+                                  <span className="text-[11px] font-black font-mono" dir="ltr">••••{sc.last4}</span>
+                                  {subHolders[sc.last4] && (
+                                    <span className="text-[9px] font-bold truncate" style={{ color: "var(--text-muted)" }}>{subHolders[sc.last4]}</span>
+                                  )}
+                                </span>
                                 <div className="flex items-center gap-1.5">
                                   <span className="text-[9px] font-bold" style={{ color: "var(--text-muted)" }}>الحد</span>
                                   <input
