@@ -4536,6 +4536,55 @@ const getCycleRange = (card, cycleKey) => {
         };
       };
 
+      /* ═══ حدود الكروت الفرعية (2014 تابع 1016، 1186 تابع ADIB) ═══
+         كل كارت فرعي ليه حد لوحده عند البنك، والتطبيق كان بيتتبع حد الكارت الأساسي بس.
+         الحد بيتسجل يدوي في card.subCardLimits = { "2014": 10000 }.
+         المستخدم = مشتريات الكارت الفرعي المدفوعة − مرتجعاته، من بداية الدورة المفتوحة
+         (نفس نقطة تصفير البنك)، والباقي = الحد − المستخدم. */
+      const getSubCardLimits = (card) => (card && typeof card.subCardLimits === "object" && card.subCardLimits) || {};
+      /* اسم حامل الكارت الفرعي (اختياري): card.subCardHolders = { "2014": "shimaa aly" } */
+      const getSubCardHolders = (card) => (card && typeof card.subCardHolders === "object" && card.subCardHolders) || {};
+      const computeSubCardUsage = (data, card) => {
+        const subs = Array.isArray(card?.subCardLast4) ? card.subCardLast4.map(String) : [];
+        if (!subs.length) return [];
+        const limits = getSubCardLimits(card);
+        let sinceISO = card?.openingDebtDate || card?.openingDate || null;
+        try {
+          const eng = buildCardStatementEngine(card, data);
+          if (eng?.openCycle?.cycleStartISO) sinceISO = eng.openCycle.cycleStartISO;
+        } catch (e) { /* مفيش محرك كشوف: نرجع لتاريخ فتح الكارت */ }
+        const since = sinceISO ? parseISODate(sinceISO) : null;
+        const sinceDay = since ? dayStart(since) : null;
+        const acc = {};
+        subs.forEach((s) => { acc[s] = { last4: s, used: 0, count: 0, limit: safeNumber(limits[s]) }; });
+        (data?.transactions || []).forEach((t) => {
+          if (!t || t.status !== "paid") return;
+          if (t.source === "void" || t.source === "carryover" || t.source === "card-forecast") return;
+          if (isCarryoverMarker(t) || isInstallmentDueTx(t)) return;
+          if (isHanyPurchaseTx(t) || isHanySettleTx(t) || t.method === HANY_TAB_METHOD) return;
+          const row = acc[String(t.cardLast4 || "")];
+          if (!row) return;
+          const hasLink = t.linkedCardId !== undefined && t.linkedCardId !== null && t.linkedCardId !== "";
+          if (hasLink && !sameCardId(t.linkedCardId, card.id)) return;
+          if (isCardPaymentTx(t, card.id)) return;
+          const d = parseISODate(t.date);
+          if (!d) return;
+          if (sinceDay && d < sinceDay) return;
+          const amt = safeNumber(t.amount);
+          if (t.type === "income") row.used -= amt; else row.used += amt;
+          row.count++;
+        });
+        return subs.map((s) => {
+          const r = acc[s];
+          const used = roundMoney(r.used);
+          return {
+            last4: s, limit: r.limit, used, count: r.count,
+            remaining: r.limit > 0 ? roundMoney(r.limit - used) : null,
+            sinceISO,
+          };
+        });
+      };
+
       /* ═══════════════ CARD PAYMENT PREDICTION (V90 — minDue FIX) ═══════════════ */
       const computeCardPaymentPrediction = (data, card, asOfDate = new Date()) => {
         if (!card) return null;
@@ -13986,6 +14035,18 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
         const prediction = useMemo(() => (card ? computeCardPaymentPrediction(data, card) : null), [data, card]);
         const engine = useMemo(() => (card ? buildCardStatementEngine(card, data) : null), [card, data]);
 
+        /* حدود الكروت الفرعية: الحد بيتسجل مرة واحدة وبيتحفظ على الكارت نفسه */
+        const subUsage = useMemo(() => (card ? computeSubCardUsage(data, card) : []), [card, data]);
+        const subHolders = useMemo(() => getSubCardHolders(card), [card]);
+        const saveSubCardLimit = (last4, raw) => {
+          const v = parseNumberInput(raw);
+          const limits = { ...getSubCardLimits(card) };
+          if (v > 0) limits[last4] = v; else delete limits[last4];
+          const next = (data?.cards || []).map((c) => (sameCardId(c.id, card.id) ? { ...c, subCardLimits: limits } : c));
+          dispatch({ type: "UPDATE_CARDS", payload: next });
+          addNotification({ type: "success", title: v > 0 ? `تم حفظ حد ••••${last4}` : `تم مسح حد ••••${last4}`, duration: 2200 });
+        };
+
         const cardTx = useMemo(() => {
           if (!card) return [];
           const cutoffISO = card.openingDebtDate || card.openingDate;
@@ -14264,6 +14325,57 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
                         </p>
                       </div>
                     </div>
+
+                    {subUsage.length > 0 && (
+                      <div className="rounded-xl p-3" style={{ background: "var(--bg-muted)", border: "1px solid var(--border-subtle)" }}>
+                        <div className="flex items-center justify-between gap-2 mb-2">
+                          <p className="text-xs font-black">💳 الكروت الفرعية</p>
+                          <p className="text-[9px] font-bold" style={{ color: "var(--text-muted)" }}>من بداية الدورة الحالية</p>
+                        </div>
+                        <div className="space-y-3">
+                          {subUsage.map((sc) => (
+                            <div key={sc.last4}>
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="flex flex-col min-w-0">
+                                  <span className="text-[11px] font-black font-mono" dir="ltr">••••{sc.last4}</span>
+                                  {subHolders[sc.last4] && (
+                                    <span className="text-[9px] font-bold" style={{ color: "var(--text-muted)" }}>{subHolders[sc.last4]}</span>
+                                  )}
+                                </span>
+                                <div className="flex items-center gap-1.5">
+                                  <span className="text-[9px] font-bold" style={{ color: "var(--text-muted)" }}>الحد</span>
+                                  <input
+                                    type="text" inputMode="decimal" aria-label={`حد الكارت الفرعي ${sc.last4}`}
+                                    defaultValue={sc.limit > 0 ? String(sc.limit) : ""}
+                                    onBlur={(e) => { if (String(parseNumberInput(e.target.value) || 0) !== String(sc.limit || 0)) saveSubCardLimit(sc.last4, e.target.value); }}
+                                    placeholder="حدد الحد"
+                                    className="input-field text-[11px] py-1 px-2 w-24 text-center money tabular"
+                                  />
+                                </div>
+                              </div>
+                              {sc.limit > 0 ? (
+                                <>
+                                  <div className="flex items-center justify-between text-[10px] font-bold mt-1">
+                                    <span style={{ color: "var(--text-secondary)" }}>المستخدم {fmt(sc.used)}</span>
+                                    <span className={sc.remaining >= 0 ? "text-emerald-600" : "text-red-600" }>الباقي {fmt(sc.remaining)}</span>
+                                  </div>
+                                  <div className="w-full rounded-full h-1.5 overflow-hidden mt-1" style={{ background: "var(--bg-card)" }}>
+                                    <div
+                                      className={`h-full ${sc.remaining < 0 ? "bg-red-500" : sc.used / sc.limit > 0.7 ? "bg-amber-500" : "bg-emerald-500"}`}
+                                      style={{ width: `${Math.min(100, Math.max(0, (sc.used / sc.limit) * 100))}%` }}
+                                    ></div>
+                                  </div>
+                                </>
+                              ) : (
+                                <p className="text-[10px] font-bold mt-1" style={{ color: "var(--text-muted)" }}>
+                                  المستخدم من بداية الدورة {fmt(sc.used)} — سجّل الحد عشان يظهر الباقي
+                                </p>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
 
