@@ -14057,15 +14057,6 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
         /* حدود الكروت الفرعية: الحد بيتسجل مرة واحدة وبيتحفظ على الكارت نفسه */
         const subUsage = useMemo(() => (card ? computeSubCardUsage(data, card) : []), [card, data]);
         const subHolders = useMemo(() => getSubCardHolders(card), [card]);
-        const saveSubCardLimit = (last4, raw) => {
-          const v = parseNumberInput(raw);
-          const limits = { ...getSubCardLimits(card) };
-          if (v > 0) limits[last4] = v; else delete limits[last4];
-          const next = (data?.cards || []).map((c) => (sameCardId(c.id, card.id) ? { ...c, subCardLimits: limits } : c));
-          dispatch({ type: "UPDATE_CARDS", payload: next });
-          addNotification({ type: "success", title: v > 0 ? `تم حفظ حد ••••${last4}` : `تم مسح حد ••••${last4}`, duration: 2200 });
-        };
-
         const cardTx = useMemo(() => {
           if (!card) return [];
           const cutoffISO = card.openingDebtDate || card.openingDate;
@@ -14370,13 +14361,7 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
                                 </span>
                                 <div className="flex items-center gap-1.5">
                                   <span className="text-[9px] font-bold" style={{ color: "var(--text-muted)" }}>الحد</span>
-                                  <input
-                                    type="text" inputMode="decimal" aria-label={`حد الكارت الفرعي ${sc.last4}`}
-                                    defaultValue={sc.limit > 0 ? String(sc.limit) : ""}
-                                    onBlur={(e) => { if (String(parseNumberInput(e.target.value) || 0) !== String(sc.limit || 0)) saveSubCardLimit(sc.last4, e.target.value); }}
-                                    placeholder="حدد الحد"
-                                    className="input-field text-[11px] py-1 px-2 w-24 text-center money tabular"
-                                  />
+                                  <span className="text-[11px] font-black money tabular" dir="ltr">{sc.limit > 0 ? fmt(sc.limit) : "—"}</span>
                                 </div>
                               </div>
                               {sc.limit > 0 ? (
@@ -14394,7 +14379,7 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
                                 </>
                               ) : (
                                 <p className="text-[10px] font-bold mt-1" style={{ color: "var(--text-muted)" }}>
-                                  المستخدم من بداية الدورة {fmt(sc.used)} — سجّل الحد عشان يظهر الباقي
+                                  المستخدم من بداية الدورة {fmt(sc.used)} — الحد مش مسجّل
                                 </p>
                               )}
                             </div>
