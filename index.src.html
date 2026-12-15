@@ -5188,6 +5188,25 @@ const getCycleRange = (card, cycleKey) => {
         });
         return out;
       };
+      /* ═══ V96 — دمج المعاملات عند الحفظ (دالة نقية قابلة للاختبار) ═══
+         القاعدة: الأحدث updatedAt يكسب لكل قيد · الحذف الدائم (deletedTxIds) بيمنع أي قيد يرجع
+         · أي قيد موجود على السحابة ومش عندنا بيتحفظ زي ما هو (مفيش كتابة فوق حد). */
+      const mergeTransactionsForSave = (remoteTx, localTx, remoteDeletedIds, localDeletedIds) => {
+        const txStamp = (t) => { const ts = Date.parse(t?.updatedAt || ""); return isNaN(ts) ? 0 : ts; };
+        const permanentDeleted = new Set([...(localDeletedIds || []), ...(remoteDeletedIds || [])]);
+        [...(remoteTx || []), ...(localTx || [])].forEach((t) => { if (t?.id && t.deleted === true) permanentDeleted.add(t.id); });
+        const mergedMap = new Map();
+        (remoteTx || []).forEach((t) => { if (t?.id && !permanentDeleted.has(t.id)) mergedMap.set(t.id, t); });
+        (localTx || []).forEach((t) => {
+          if (!t?.id || permanentDeleted.has(t.id)) return;
+          const existing = mergedMap.get(t.id);
+          if (!existing || txStamp(t) >= txStamp(existing)) mergedMap.set(t.id, t);
+        });
+        return {
+          transactions: sortTransactions(Array.from(mergedMap.values())),
+          deletedTxIds: Array.from(permanentDeleted).slice(-500),
+        };
+      };
       /* ═══ V94 — كشف تعارض الحفظ ═══
          تعارض = نفس الحركة اتعدلت على الجهاز وعلى السحابة من آخر مزامنة، والقيم مختلفة عن الأساس وعن بعض.
          الدمج بيكمل زي ما هو (الأحدث updatedAt يكسب)، لكن النسخة الخسرانة بتتحفظ في __conflicts عشان ترجع.
@@ -19820,7 +19839,6 @@ const handleToggleAutoReminders = useCallback((v) => {
 
                 // ═══ V93 — حفظ آمن: قراءة + دمج + كتابة داخل Firestore Transaction (مفيش كتابة كاملة بـ merge:false هنا) ═══
                 // خيار force لم يعد يكتب فوق السحابة؛ الرفع الإجباري الصريح بس من زر "رفع للسحابة" بعد تأكيد.
-                const txStamp = (t) => { const ts = Date.parse(t?.updatedAt || ""); return isNaN(ts) ? 0 : ts; };
                 const reqRank = (r) => (r && r.status && r.status !== "pending" ? 1 : 0);
                 let finalData = { ...newData };
                 let saveConflicts = [];
@@ -19832,19 +19850,9 @@ const handleToggleAutoReminders = useCallback((v) => {
                     const remote = doc.data() || {};
                     const remoteTx = Array.isArray(remote.transactions) ? remote.transactions : [];
                     const localTx = Array.isArray(newData.transactions) ? newData.transactions : [];
-                    const permanentDeleted = new Set([...(newData.deletedTxIds || []), ...(remote.deletedTxIds || [])]);
-                    // حركات اتعلّمت deleted:true (من نسخ قديمة من تطبيق العيلة) تتعامل كمحذوفة
-                    [...remoteTx, ...localTx].forEach((t) => { if (t?.id && t.deleted === true) permanentDeleted.add(t.id); });
-                    const mergedMap = new Map();
-                    remoteTx.forEach((t) => { if (t?.id && !permanentDeleted.has(t.id)) mergedMap.set(t.id, t); });
-                    // الأحدث (updatedAt) يكسب لكل قيد
-                    localTx.forEach((t) => {
-                      if (!t?.id || permanentDeleted.has(t.id)) return;
-                      const existing = mergedMap.get(t.id);
-                      if (!existing || txStamp(t) >= txStamp(existing)) mergedMap.set(t.id, t);
-                    });
-                    finalData.transactions = sortTransactions(Array.from(mergedMap.values()));
-                    finalData.deletedTxIds = Array.from(permanentDeleted).slice(-500);
+                    const mergedTx = mergeTransactionsForSave(remoteTx, localTx, remote.deletedTxIds, newData.deletedTxIds);
+                    finalData.transactions = mergedTx.transactions;
+                    finalData.deletedTxIds = mergedTx.deletedTxIds;
 
                     // دمج طلبات الحذف بالـ id: الطلب اللي اتراجع (موافقة/رفض/سحب) يكسب على المعلّق
                     const reqMap = new Map();
