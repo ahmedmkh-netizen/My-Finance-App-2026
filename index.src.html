@@ -4267,6 +4267,21 @@ const getCycleRange = (card, cycleKey) => {
           return sum + charges.filter((date) => date > start && date <= end).length * safeNumber(plan.monthlyAmount);
         }, 0);
 
+      /* خطة بتستحق في دورة لو تاريخ خصمها جوه نافذة الدورة (نفس نافذة
+         computeInstallmentsInStatement: بعد بداية الدورة لحد تاريخ الكشف)،
+         بعد تخطي الأقساط المقدمة. كانت مستخدمة في محاكاة الكروت من غير تعريف،
+         فأي فتح لتوقعات 6 شهور كان بيرمي ReferenceError. */
+      const isPlanDueInCycle = (plan, card, cycleStart, cycleEnd) => {
+        if (!plan || !card) return false;
+        if (plan.status === "cancelled" || plan.completed) return false;
+        const startTs = cycleStart instanceof Date ? cycleStart.getTime() : new Date(cycleStart).getTime();
+        const endTs = cycleEnd instanceof Date ? cycleEnd.getTime() : new Date(cycleEnd).getTime();
+        if (!Number.isFinite(startTs) || !Number.isFinite(endTs) || endTs <= startTs) return false;
+        return getPlanChargeDates(plan, card)
+          .slice(Math.max(0, safeNumber(plan.advanceCount)))
+          .some((date) => date.getTime() > startTs && date.getTime() <= endTs);
+      };
+
       /* ═══════════════ STATEMENT ENGINE (V90 — minDue FIX) ═══════════════ */
       /* مبلغ كشف البنك لكل دورة (اختياري). الشكل:
            card.statementOverrides = { "2026-12": 9934.54 }            // الإجمالي بس
@@ -15409,7 +15424,9 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
               const from = new Date(Math.max(cy.prevS.getTime(), today.getTime() + SIM_DAY));
               const days = Math.max(0, Math.round((cy.S - from) / SIM_DAY));
               projected = days * perDay;
-              installments = (data?.cardInstallments || []).filter((p) => p && sameCardId(p.cardId, card.id) && p.status !== "cancelled" && !p.completed && isPlanDueInCycle(p, cy.key, cy.D)).reduce((s, p) => s + safeNumber(p.monthlyAmount), 0);
+              installments = (data?.cardInstallments || [])
+                .filter((p) => p && sameCardId(p.cardId, card.id) && isPlanDueInCycle(p, card, cy.prevS, cy.S))
+                .reduce((s, p) => s + safeNumber(p.monthlyAmount), 0);
               charges = Math.max(0, known + projected + installments);
             }
             // كشف مقفول: القيد المعلق (رقم مبني على كشف البنك) يكسب تقدير التطبيق. كشف مفتوح: الأكبر.
