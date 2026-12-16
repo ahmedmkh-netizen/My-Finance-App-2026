@@ -3246,10 +3246,10 @@ function getSunTimes(date, lat, lng, fajrAngle, ishaAngle) {
       };
 
       /* ═══ V90 FIX #2 — Credit balance (no clipping at zero) ═══ */
-      const computeCardLiveFigures = (data, card) => {
+      const computeCardLiveFigures = (data, card, asOfDate = null) => {
         if (!card) return { liveDebt: 0, liveAvailable: 0, notYetDue: 0, txDebt: 0, instInfo: null, limit: 0, isCreditBalance: false };
-        const txDebt = computeCardDebt(data, card);
-        const instInfo = computeCardInstallmentsInfo(data, card);
+        const txDebt = computeCardDebt(data, card, asOfDate);
+        const instInfo = computeCardInstallmentsInfo(data, card, asOfDate ? new Date(asOfDate) : new Date());
         const limit = safeNumber(card.limit);
 
         // ═══ V90 FIX: لا تقصّ عند صفر! ═══
@@ -3266,11 +3266,11 @@ function getSunTimes(date, lat, lng, fajrAngle, ishaAngle) {
         };
       };
       const computeCardAvailable = (data, card, asOfDate = null) =>
-        computeCardLiveFigures(data, card).liveAvailable;
+        computeCardLiveFigures(data, card, asOfDate).liveAvailable;
 
       const computeTotalCardDebtNet = (data, asOfDate = null) => {
         const sum = (data?.cards || []).reduce(
-          (s, c) => s + Math.max(0, computeCardLiveFigures(data, c).liveDebt), 0,
+          (s, c) => s + Math.max(0, computeCardDebt(data, c, asOfDate)), 0,
         );
         return sum;
       };
@@ -4611,9 +4611,7 @@ const getCycleRange = (card, cycleKey) => {
         const engine = buildCardStatementEngine(card, data, asOfDate);
         const now = new Date(asOfDate);
 
-        const liveFigures = computeCardLiveFigures(data, card);
-
-        const currentDebtFromTx = Math.max(0, computeCardDebt(data, card, asOfDate));
+        const liveFigures = computeCardLiveFigures(data, card, now);
         const instInfo = engine.installmentsInfo || {
           currentMonthly: 0, totalRemaining: 0, totalDueSoFar: 0,
           activeCount: 0, plans: [],
@@ -4632,7 +4630,7 @@ const getCycleRange = (card, cycleKey) => {
               if (t.source === "void") return false;
               if (!isCardPaymentTx(t, card.id)) return false;
               const d = parseISODate(t.date);
-              return d && d.getTime() > statementDateTs;
+              return d && d.getTime() > statementDateTs && d <= now;
             })
             .reduce((s, t) => s + safeNumber(t.amount), 0);
         }
