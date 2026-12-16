@@ -1,8 +1,14 @@
-const fs=require('fs');
-const firebase=require('firebase/compat/app');require('firebase/compat/firestore');
+const fs=require('fs');const path=require('path');const net=require('net');
 const assert=require('assert');
-const FAM=fs.readFileSync('/tmp/fam/family.html','utf8');
-const DAF=fs.readFileSync('/tmp/fam/index.src.html','utf8').replace(/\r\n/g,'\n');
+// وثيقة البيانات الحقيقية بيانات خاصة، فمش بتتكومّت. المسار قابل للتغيير بـ EMU_DOC.
+const EMU_DOC=process.env.EMU_DOC||'/tmp/emu/main_copy.json';
+if(!fs.existsSync(EMU_DOC)){
+  console.log('SKIP family-inbox/logic: محتاج نسخة خاصة من وثيقة البيانات في '+EMU_DOC+' (مش بتتكومّت لأنها بيانات خاصة).');
+  process.exit(0);
+}
+const firebase=require('firebase/compat/app');require('firebase/compat/firestore');
+const FAM=fs.readFileSync(path.join(__dirname,'../../family.html'),'utf8');
+const DAF=fs.readFileSync(path.join(__dirname,'../../index.src.html'),'utf8').replace(/\r\n/g,'\n');
 const norm=t=>t.split('\n').map(l=>l.trim()).join('\n');
 function between(src,a,b){const i=src.indexOf(a),j=src.indexOf(b,i);if(i<0||j<0)throw new Error('extract '+a);return src.slice(i,j+b.length);}
 const famBlock=between(FAM,'/*FAMILY_OPS_START*/','/*FAMILY_OPS_END*/');
@@ -18,7 +24,7 @@ const parseSrc=['isActiveTx','getTxDate','parseTransactions'].map(n=>fnSrc(FAM,n
 
 firebase.initializeApp({projectId:'demo-test',apiKey:'x'});
 const db=firebase.firestore();db.settings({host:'127.0.0.1:8085',ssl:false});
-const main=JSON.parse(fs.readFileSync('/tmp/emu/main_copy.json','utf8'));
+const main=JSON.parse(fs.readFileSync(EMU_DOC,'utf8'));
 const MAINREF=()=>db.collection('finance_2026').doc('user_ahmed_data');
 const FIREBASE_DOC_PATH={collection:'finance_2026',doc:'user_ahmed_data'};
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
@@ -56,7 +62,9 @@ async function reset(){
 const mainTx=async()=>(await MAINREF().get()).data().transactions;
 const opsAll=async()=>(await db.collection('finance_2026/family_inbox/ops').get()).docs.map(d=>({opId:d.id,...d.data()}));
 
+const emulatorUp=()=>new Promise((res)=>{const sock=net.connect(8085,'127.0.0.1');const done=(v)=>{try{sock.destroy();}catch(e){}res(v);};sock.on('connect',()=>done(true));sock.on('error',()=>done(false));sock.setTimeout(1500,()=>done(false));});
 (async()=>{
+ if(!(await emulatorUp())){console.log('SKIP family-inbox/logic: محتاج Firestore emulator على 127.0.0.1:8085 (firebase emulators:exec --only firestore).');return;}
  const base=main.transactions.length;
  await T('ops blocks identical in both apps',()=>{});
  await T('S1 Family adds 3 (Daftari closed), then Daftari opens: all 3 imported once; rerun adds nothing',async()=>{

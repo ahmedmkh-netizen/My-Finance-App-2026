@@ -1,7 +1,11 @@
-const {initializeTestEnvironment,assertSucceeds,assertFails}=require('@firebase/rules-unit-testing');
-const fs=require('fs');
+const fs=require('fs');const path=require('path');const net=require('net');
+let rut=null;try{rut=require('@firebase/rules-unit-testing');}catch(e){}
+if(!rut){console.log('SKIP family-inbox/rules: محتاج @firebase/rules-unit-testing (npm i -D @firebase/rules-unit-testing) + Firestore emulator.');process.exit(0);}
+const {initializeTestEnvironment,assertSucceeds,assertFails}=rut;
+const emulatorUp=()=>new Promise((res)=>{const sock=net.connect(8085,'127.0.0.1');const done=(v)=>{try{sock.destroy();}catch(e){}res(v);};sock.on('connect',()=>done(true));sock.on('error',()=>done(false));sock.setTimeout(1500,()=>done(false));});
 (async()=>{
- const env=await initializeTestEnvironment({projectId:'demo-rules',firestore:{host:'127.0.0.1',port:8085,rules:fs.readFileSync('/tmp/emu/firestore.rules','utf8')}});
+ if(!(await emulatorUp())){console.log('SKIP family-inbox/rules: محتاج Firestore emulator على 127.0.0.1:8085.');return;}
+ const env=await initializeTestEnvironment({projectId:'demo-rules',firestore:{host:'127.0.0.1',port:8085,rules:fs.readFileSync(process.env.EMU_RULES||path.join(__dirname,'../../firestore.rules'),'utf8')}});
  await env.withSecurityRulesDisabled(async c=>{const d=c.firestore();await d.doc('finance_2026/user_ahmed_data').set({transactions:[]});await d.doc('finance_2026/family_view').set({transactions:[]});await d.doc('finance_2026/catalog_data').set({prices:{}});await d.doc('finance_2026/family_inbox/ops/old').set({type:'add',ts:1,by:'ans',applied:true});});
  const mk=(email,prov)=>env.authenticatedContext('u-'+email,{email,email_verified:true,firebase:{sign_in_provider:prov||'password'}}).firestore();
  const anon=env.authenticatedContext('anon',{firebase:{sign_in_provider:'anonymous'}}).firestore();
