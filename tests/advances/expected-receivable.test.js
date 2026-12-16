@@ -24,13 +24,13 @@ const total = (gs) => Math.round(gs.reduce((s, g) => s + g.balance, 0) * 100) / 
 // 1) قبل: 3 صفوف سلف = 10,500
 let gs = computeAdvances({ transactions: BEN.map((n, i) => adv(i, n)) });
 ok(total(gs) === 10500, "بدون دخل متوقع: 10,500");
-// 2) بعد: دخل متوقع مطابق = الرصيد صفر والإجمالي صفر
+// 2) الدخل المتوقع يظهر، من غير خصمه قبل الاعتماد.
 gs = computeAdvances({ transactions: [...BEN.map((n, i) => adv(i, n)), ...BEN.map((n, i) => exp(i, n))] });
-ok(total(gs) === 0 && gs.every((g) => g.expectedTotal === 3500), "دخل متوقع مطابق: كل مستفيد 0 والإجمالي 0");
+ok(total(gs) === 10500 && gs.every((g) => g.balance === 3500 && g.expectedTotal === 3500), "دخل متوقع مطابق: الرصيد 3,500 لكل مستفيد والإجمالي 10,500");
 ok(gs.every((g) => g.rows.filter((r) => r.isExpected).length === 1), "صف الدخل المتوقع ظاهر في مجموعة المستفيد");
 // 3) جزء من المبلغ
 gs = computeAdvances({ transactions: [adv(0, BEN[0]), { ...exp(0, BEN[0]), amount: 1000 }] });
-ok(gs[0].balance === 2500 && gs[0].expectedTotal === 1000, "دخل متوقع جزئي 1000: الرصيد 2,500");
+ok(gs[0].balance === 3500 && gs[0].expectedTotal === 1000, "دخل متوقع جزئي 1,000 لا يغيّر الرصيد 3,500");
 // 4) الاعتماد: نفس الصف يبقى سداد — ما بيتحسبش مرتين
 gs = computeAdvances({ transactions: [adv(0, BEN[0]), exp(0, BEN[0], "paid")] });
 ok(gs[0].balance === 0 && gs[0].expectedTotal === 0 && gs[0].totalSettlements === 3500, "بعد الاعتماد: سداد 3,500 والرصيد 0 (مفيش حساب مزدوج)");
@@ -40,7 +40,7 @@ ok(gs[0].balance === 3500, "دخل من غير expectedReceivable: الكارت 
 // 6) مستفيد مختلف: التأثير على مجموعته بس
 gs = computeAdvances({ transactions: [adv(0, BEN[0]), adv(1, BEN[1]), exp(0, BEN[0])] });
 const g0 = gs.find((g) => g.name === BEN[0]), g1 = gs.find((g) => g.name === BEN[1]);
-ok(g0.balance === 0 && g1.balance === 3500, "التجميع باسم المستفيد: صفر لحمادة و3,500 لمصطفى");
+ok(g0.balance === 3500 && g1.balance === 3500 && g0.expectedTotal === 3500 && g1.expectedTotal === 0, "الدخل المتوقع ظاهر للمستفيد الصحيح فقط");
 // 7) صف سداد سلفة عادي لسه بيشتغل
 gs = computeAdvances({ transactions: [adv(0, BEN[0]), { id: "s1", type: "income", category: "سداد سلفة", beneficiaryName: BEN[0], amount: 1500, date: "2026-12-05", status: "paid", method: "cash" }] });
 ok(gs[0].balance === 2000 && gs[0].expectedTotal === 0, "سداد سلفة عادي 1,500: الرصيد 2,000");

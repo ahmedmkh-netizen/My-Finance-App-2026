@@ -4,7 +4,7 @@ const fs = require("fs");
 const path = require("path");
 const src = path.join(__dirname, "../../index.src.html");
 const text = fs.readFileSync(src, "utf8").replace(/\r\n/g, "\n");
-const i = text.indexOf("const SYNC_ROW_KEYS");
+const i = text.indexOf("const canonJSON =");
 const j = text.indexOf("// SYNC_MERGE_END", i);
 const extra = text.slice(i, j) + "\nglobalThis.__conf = detectSaveConflicts;";
 const E = require("../forecast/load-engine.js")(src, extra);
