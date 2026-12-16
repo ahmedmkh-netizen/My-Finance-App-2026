@@ -3438,16 +3438,18 @@ function getSunTimes(date, lat, lng, fajrAngle, ishaAngle) {
       };
 
       /* ═══ Receivables — incoming installments (people who owe the user), counted from the recurring schedule ═══ */
-      const computeReceivables = (data, afterDate) => {
-        const upper = afterDate instanceof Date ? afterDate : endOfToday();
-        const target = upper;
+      const computeReceivables = (data, afterDate, asOfDate = null) => {
+        const nowD = asOfDate instanceof Date ? asOfDate : endOfToday();
+        const upper = afterDate instanceof Date ? afterDate : nowD;
         const rec = {};
         (data?.recurringItems || []).forEach((r) => {
           if (!r || r.active === false || r.type !== "income" || !/قسط/.test(r.title || "") || !r.endMonth) return;
           const [ey, em] = String(r.endMonth).split("-").map(Number);
-          if (!ey || !em) return;
-          const nowD = endOfToday();
+          if (!Number.isInteger(ey) || ey < 1 || !Number.isInteger(em) || em < 1 || em > 12) return;
           let y = nowD.getFullYear(), m = nowD.getMonth() + 1, count = 0, last = null, due = 0;
+          const [sy, sm] = String(r.startMonth || "").split("-").map(Number);
+          if (Number.isInteger(sy) && sy > 0 && Number.isInteger(sm) && sm >= 1 && sm <= 12 &&
+              (sy > y || (sy === y && sm > m))) { y = sy; m = sm; }
           while (y < ey || (y === ey && m <= em)) {
             const lastDay = new Date(y, m, 0).getDate();
             const when = new Date(y, m - 1, Math.min(safeNumber(r.day, 1) || 1, lastDay), 12);
