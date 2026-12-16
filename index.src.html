@@ -13890,6 +13890,15 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
         );
       });
 
+      // Bank enrollment is date-only metadata, not the first scheduled installment.
+      const formatInstallmentEnrollmentDate = (value) => {
+        if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return "";
+        const date = new Date(`${value}T00:00:00.000Z`);
+        if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== value) return "";
+        const [year, month, day] = value.split("-");
+        return `${day}/${month}/${year}`;
+      };
+
       const CardInstallmentsPanel = memo(({ card, data, dispatch, saveHistory, addNotification }) => {
         const [showCreate, setShowCreate] = useState(false);
         const [editingPlan, setEditingPlan] = useState(null);
@@ -13968,6 +13977,7 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
               <div className="space-y-1.5">
                 {info.plans.map((plan) => {
                   const isCancelled = plan.status === "cancelled";
+                  const enrollmentDate = formatInstallmentEnrollmentDate(plan.enrolledAt);
                   return (
                     <div
                       key={plan.id} className="p-2.5 rounded-lg"
@@ -13984,8 +13994,13 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
                             {plan.completed && !isCancelled && <span className="badge badge-success text-[8px] mr-1">مكتملة</span>}
                           </p>
                           <p className="text-[9px] mt-0.5" style={{ color: "var(--text-muted)" }}>
-                            {plan.startMonth} {plan.startYear} • {plan.months} شهر • {fmt(plan.monthlyAmount)} ج.م/شهر
+                            أول شهر قسط: {plan.startMonth} {plan.startYear} • {plan.months} شهر • {fmt(plan.monthlyAmount)} ج.م/شهر
                           </p>
+                          {enrollmentDate && (
+                            <p className="text-[10px] mt-0.5" style={{ color: "var(--text-secondary)" }}>
+                              تاريخ التسجيل: <time dateTime={plan.enrolledAt} dir="ltr" className="money tabular">{enrollmentDate}</time>
+                            </p>
+                          )}
                           {getPlanInterestTotal(plan) > 0.005 && (
                             <p className="text-[9px] mt-0.5" style={{ color: "var(--text-secondary)" }}>
                               الأصل <strong className="money tabular">{fmt(getPlanPrincipal(plan))}</strong> · فايدة{" "}
