@@ -4544,6 +4544,25 @@ const getCycleRange = (card, cycleKey) => {
       const getSubCardLimits = (card) => (card && typeof card.subCardLimits === "object" && card.subCardLimits) || {};
       /* اسم حامل الكارت الفرعي (اختياري): card.subCardHolders = { "2014": "shimaa aly" } */
       const getSubCardHolders = (card) => (card && typeof card.subCardHolders === "object" && card.subCardHolders) || {};
+      /* ═══ V97 — تعديل حدود الكروت الفرعية من الإعدادات (دوال نقية قابلة للاختبار) ═══
+         الحد = رقم موجب · 0 أو فاضي = مسح الحد · أي نص غير رقمي يتجاهل ومش بيكسر الحفظ. */
+      const normalizeSubCardLimits = (raw) => {
+        const out = {};
+        const src = raw && typeof raw === "object" ? raw : {};
+        Object.keys(src).forEach((k) => {
+          const v = Number(src[k]);
+          if (Number.isFinite(v) && v > 0) out[String(k)] = Math.round(v * 100) / 100;
+        });
+        return out;
+      };
+      const setSubCardLimitOn = (card, last4, rawValue) => {
+        const limits = { ...(card && card.subCardLimits ? card.subCardLimits : {}) };
+        const key = String(last4);
+        const v = Number(String(rawValue == null ? "" : rawValue).replace(/[^\d.-]/g, ""));
+        if (Number.isFinite(v) && v > 0) limits[key] = Math.round(v * 100) / 100;
+        else delete limits[key];
+        return { ...(card || {}), subCardLimits: normalizeSubCardLimits(limits) };
+      };
       const computeSubCardUsage = (data, card) => {
         const subs = Array.isArray(card?.subCardLast4) ? card.subCardLast4.map(String) : [];
         if (!subs.length) return [];
@@ -17410,6 +17429,21 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
           setHasChanges(true);
           isDirtyRef.current = true;
         };
+        /* V97 — حدود الكروت الفرعية: مقفولة افتراضيًا، وتتفتح بزر صريح، وبتتحفظ بزر الحفظ العام بعد تأكيد */
+        const [subLimitsUnlocked, setSubLimitsUnlocked] = useState({});
+        const handleSubLimitChange = (id, last4, value) => {
+          setLocalCards((prev) => prev.map((c) => (c.id === id ? setSubCardLimitOn(c, last4, value) : c)));
+          setHasChanges(true);
+          isDirtyRef.current = true;
+        };
+        const subLimitsDirty = () => {
+          const before = cards || [];
+          return (localCards || []).some((c) => {
+            const orig = before.find((x) => sameCardId(x.id, c.id)) || {};
+            return JSON.stringify(normalizeSubCardLimits(orig.subCardLimits)) !== JSON.stringify(normalizeSubCardLimits(c.subCardLimits));
+          });
+        };
+
         const handleCardChange = (id, field, value) => {
           setLocalCards((prev) =>
             prev.map((c) => {
@@ -17440,6 +17474,10 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
               type: localAccounts[k]?.type || oldType,
             };
           });
+          if (subLimitsDirty()) {
+            const ok = window.confirm("تأكيد حفظ حدود الكروت الفرعية؟ الحد هيتغير في بيانات التطبيق.");
+            if (!ok) return;
+          }
           dispatch({ type: "UPDATE_ACCOUNTS", payload: cleaned });
           dispatch({
             type: "UPDATE_CARDS",
@@ -17453,6 +17491,7 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
               lateFeeAmount: safeNumber(c.lateFeeAmount, 200),
               gracePeriodDays: safeNumber(c.gracePeriodDays, 20),
               subCardLast4: Array.isArray(c.subCardLast4) ? c.subCardLast4 : [],
+              subCardLimits: normalizeSubCardLimits(c.subCardLimits),
               providerKey: c.providerKey || "cib",
             })),
           });
@@ -17719,6 +17758,50 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
                       <div className="w-full rounded-full h-1 overflow-hidden mt-2" style={{ background: "var(--bg-muted)" }}>
                         <div className={`h-full ${debtPct > 70 ? "bg-red-500" : debtPct > 40 ? "bg-amber-500" : "bg-emerald-500"}`} style={{ width: `${Math.min(100, debtPct)}%` }}></div>
                       </div>
+                      {subCards.length > 0 && (
+                        <div className="mt-3 pt-3" style={{ borderTop: "1px solid var(--bg-muted)" }}>
+                          <div className="flex items-center justify-between gap-2 mb-2">
+                            <p className="form-section-title" style={{ marginBottom: 0 }}>حدود الكروت الفرعية</p>
+                            <button
+                              type="button"
+                              onClick={() => setSubLimitsUnlocked((prev) => ({ ...prev, [card.id]: !prev[card.id] }))}
+                              className="btn btn-secondary text-[10px] py-1 px-2 flex items-center gap-1"
+                            >
+                              {subLimitsUnlocked[card.id] ? <><Lock size={11} /> قفل</> : <><Unlock size={11} /> تعديل</>}
+                            </button>
+                          </div>
+                          <div className="space-y-2">
+                            {subCards.map((s) => {
+                              const lim = safeNumber((card.subCardLimits || {})[s]);
+                              const holder = (card.subCardHolders || {})[s];
+                              const unlocked = !!subLimitsUnlocked[card.id];
+                              return (
+                                <div key={s} className="flex items-center gap-2">
+                                  <span className="text-[11px] font-black font-mono" dir="ltr">••••{s}</span>
+                                  <span className="text-[9px] font-bold flex-1 truncate" style={{ color: "var(--text-muted)" }}>{holder || "—"}</span>
+                                  {unlocked ? (
+                                    <input
+                                      type="text" inputMode="decimal" aria-label={`حد الكارت الفرعي ${s}`}
+                                      value={(card.subCardLimits || {})[s] ?? ""}
+                                      onChange={(e) => handleSubLimitChange(card.id, s, e.target.value)}
+                                      placeholder="الحد"
+                                      style={{ width: 104 }}
+                                      className="input-field input-num text-center text-xs py-1.5"
+                                    />
+                                  ) : (
+                                    <span className="text-[11px] font-black money tabular" dir="ltr">{lim > 0 ? fmt(lim) : "—"}</span>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                          <p className="text-[9px] font-bold mt-2" style={{ color: "var(--text-muted)" }}>
+                            {subLimitsUnlocked[card.id]
+                              ? "عدّل الحد ثم اضغط «حفظ» فوق — هيسألك تأكيد قبل ما يتغيّر."
+                              : "مقفول للعرض — اضغط «تعديل» عشان تفتح الحدود."}
+                          </p>
+                        </div>
+                      )}
                     </div>
                   );
                 })}
