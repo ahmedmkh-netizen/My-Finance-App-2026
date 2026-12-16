@@ -1600,8 +1600,7 @@
       const isAdvanceSettleTx = (t) =>
         !!t && (isAdvanceSettleCategory(t.category) || (t.type === "income" && t.subType === "advance-settle"));
       const isAdvanceTx = (t) => !!t && (isAdvanceCategory(t.category) || isAdvanceSettleCategory(t.category));
-      /* دخل متوقع لسلفة الغير — صف دخل معلَّم صراحة expectedReceivable:
-         بيتخصم من رصيد المستفيد، ولما يتعتمد بيتحسب سداد (الصف الواحد ما بيتحسبش مرتين) */
+      /* دخل متوقع لسلفة الغير: يظهر منفصل عن المستحق، ويقلل الرصيد بعد الاعتماد فقط. */
       const isExpectedReceivableTx = (t) => !!t && t.type === "income" && t.expectedReceivable === true;
       const isAdvanceGroupTx = (t) => isAdvanceTx(t) || isExpectedReceivableTx(t);
       const advanceName = (t) => {
@@ -3464,8 +3463,9 @@ function getSunTimes(date, lat, lng, fajrAngle, ishaAngle) {
       /* ═══ سلف شخصية — مجمّعة حسب المستفيد: مشتريات − سدادات = الرصيد، على أي كارت أو حساب ═══ */
       const computeAdvances = (data) => {
         const groups = new Map();
+        const deleted = new Set(data?.deletedTxIds || []);
         (data?.transactions || []).forEach((t) => {
-          if (!t || t.status === "void" || t.source === "void" || isCarryoverMarker(t)) return;
+          if (!t || t.deleted === true || deleted.has(t.id) || ["void", "rejected", "cancelled", "canceled", "deleted"].includes(t.status) || t.source === "void" || isCarryoverMarker(t)) return;
           if (!isAdvanceGroupTx(t)) return;
           const name = advanceName(t);
           if (!groups.has(name)) groups.set(name, { name, list: [] });
@@ -3482,9 +3482,10 @@ function getSunTimes(date, lat, lng, fajrAngle, ishaAngle) {
             let running = 0;
             const rows = chrono.map((t) => {
               const amount = safeNumber(t.amount);
-              const expected = isExpectedReceivableTx(t) && !isAdvanceSettleTx(t) && t.status !== "paid";
-              const isSettle = !expected && (isAdvanceSettleTx(t) || isExpectedReceivableTx(t));
-              running += isSettle || expected ? -amount : amount;
+              const isRepayment = isAdvanceSettleTx(t) || isExpectedReceivableTx(t);
+              const isSettle = isRepayment && t.status === "paid";
+              const expected = isRepayment && !isSettle;
+              running += isSettle ? -amount : expected ? 0 : amount;
               return { tx: t, amount, isSettle, isExpected: expected, balance: roundMoney(running) };
             });
             const purchases = rows.filter((r) => !r.isSettle && !r.isExpected);
@@ -3499,7 +3500,7 @@ function getSunTimes(date, lat, lng, fajrAngle, ishaAngle) {
             return {
               name: g.name, rows, purchases, settlements, expecteds,
               totalPurchases, totalSettlements, pendingTotal, expectedTotal, expectedCount: expecteds.length,
-              balance: roundMoney(totalPurchases - totalSettlements - expectedTotal),
+              balance: roundMoney(totalPurchases - totalSettlements),
               count: purchases.length,
               lastDate: rows.length ? rows[rows.length - 1].tx.date : "",
             };
@@ -6281,11 +6282,12 @@ const getCycleRange = (card, cycleKey) => {
             <td class="col-desc">
               <div class="desc-main">${escapeHtml(arDesc)}</div>
               <div class="desc-sub mono" dir="ltr" style="text-align:right">${escapeHtml(enDesc)}</div>
+              ${r.isExpected ? `<div class="desc-sub">${fmt(r.amount)} ج.م متوقع، غير مخصوم من الرصيد</div>` : ""}
             </td>
             <td class="col-balance">${escapeHtml(getMethodLabel(t.method))}<div class="desc-sub mono" dir="ltr" style="text-align:right">${escapeHtml(advanceEnMethod(t.method))}</div></td>
             <td style="text-align:center;font-weight:800;color:${t.status === "paid" ? "#059669" : "#D97706"}">${t.status === "paid" ? "معتمدة" : "معلقة"}<div class="desc-sub mono" dir="ltr">${escapeHtml(advanceEnStatus(t))}</div></td>
             <td class="col-amount debit" dir="ltr">${r.isSettle || r.isExpected ? "—" : fmt(r.amount)}</td>
-            <td class="col-amount credit" dir="ltr">${r.isSettle || r.isExpected ? fmt(r.amount) : "—"}</td>
+            <td class="col-amount credit" dir="ltr">${r.isSettle ? fmt(r.amount) : "—"}</td>
             <td class="col-balance" dir="ltr" style="font-weight:900;color:#0A1628">${fmt(r.balance)}</td>
           </tr>`;
         }).join("");
@@ -11441,7 +11443,7 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
                   <div key={r.tx.id} className="flex items-center justify-between py-2" style={{ borderTop: "1px solid var(--border)" }}>
                     <div className="min-w-0 flex-1">
                       <p className="text-[11px] font-bold truncate">{r.isExpected ? "دخل متوقع" : r.isSettle ? "سداد سلفة" : advanceRowAr(r.tx)}</p>
-                      <p className="text-[10px] truncate" style={{ color: "var(--text-muted)" }}>{formatArabicDate(r.tx.date)}{formatTxTimeHM(r.tx.time) ? " · " + formatTxTimeHM(r.tx.time) : ""} • {getMethodLabel(r.tx.method)}{r.isExpected ? " · متوقع — بيخصم من الرصيد" : r.tx.status !== "paid" ? " · معلقة" : ""}{!r.isSettle && !r.isExpected && advanceRowEn(r.tx) ? " · " + advanceRowEn(r.tx) : ""}</p>
+                      <p className="text-[10px] truncate" style={{ color: "var(--text-muted)" }}>{formatArabicDate(r.tx.date)}{formatTxTimeHM(r.tx.time) ? " · " + formatTxTimeHM(r.tx.time) : ""} • {getMethodLabel(r.tx.method)}{r.isExpected ? " · متوقع، لا يُخصم قبل الاعتماد" : r.tx.status !== "paid" ? " · معلقة" : ""}{!r.isSettle && !r.isExpected && advanceRowEn(r.tx) ? " · " + advanceRowEn(r.tx) : ""}</p>
                     </div>
                     {!r.isSettle && (
                       <button onClick={() => openEdit(r.tx)} className="rounded-full px-2 py-1 text-[10px] font-black flex-shrink-0" style={{ background: "var(--bg-muted)", color: "var(--text-muted)" }}>✏️</button>
@@ -11449,7 +11451,7 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
                     <div className="flex items-center gap-1.5 flex-shrink-0">
                       {r.isExpected && <span className="text-[9.5px] font-black px-2 py-0.5 rounded-full" style={{ background: "var(--success-soft)", color: "var(--success)" }}>متوقع</span>}
                       {r.isSettle && <span className="text-[9.5px] font-black px-2 py-0.5 rounded-full" style={{ background: "var(--success-soft)", color: "var(--success)" }}>سداد</span>}
-                      <span className="text-xs font-black money tabular" style={{ color: r.isSettle || r.isExpected ? "var(--success)" : "var(--text-primary)" }}>{r.isSettle || r.isExpected ? "−" : "+"}{fmt(r.amount)}</span>
+                      <span className="text-xs font-black money tabular" style={{ color: r.isSettle || r.isExpected ? "var(--success)" : "var(--text-primary)" }}>{r.isSettle ? "−" : r.isExpected ? "" : "+"}{fmt(r.amount)}</span>
                     </div>
                   </div>
                 ))}
@@ -11458,7 +11460,7 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
                     <p className="text-[10px]" style={{ color: "var(--text-muted)" }}>الإجمالي اللي على {selected.name}</p>
                     <p className="text-sm font-black money tabular text-emerald-600">{fmt(selected.balance)} ج.م</p>
                     {selected.expectedTotal > 0 && (
-                      <p className="text-[9.5px]" style={{ color: "var(--text-muted)" }}>بعد خصم دخل متوقع {fmt(selected.expectedTotal)} ج.م</p>
+                      <p className="text-[9.5px]" style={{ color: "var(--text-muted)" }}>دخل متوقع {fmt(selected.expectedTotal)} ج.م، غير مخصوم من الرصيد</p>
                     )}
                   </div>
                   <div className="flex items-center gap-1.5 flex-shrink-0">
