@@ -4139,80 +4139,98 @@ const getCycleRange = (card, cycleKey) => {
   };
 };
 
-      /* ═══ V90 Helper — هل الخطة تُستحق في هذه الدورة؟ ═══ */
-      const isPlanDueInCycle = (plan, cycleKey, dueDate) => {
-        // الخطة تستحق في هذه الدورة إذا:
-        // 1. بدأت قبل أو في شهر استحقاق هذه الدورة
-        // 2. لم تنته بعد
-        const planStartYM = safeNumber(plan.startYear, 2026) * 12 + getMonthIndex(plan.startMonth);
-        const cycleYM = dueDate.getFullYear() * 12 + dueDate.getMonth();
-        const monthsSinceStart = cycleYM - planStartYM;
-        return monthsSinceStart >= 0 && monthsSinceStart < (plan.effMonths ?? plan.months);
+      const readPlanPurchaseIds = (raw) => {
+        if (Array.isArray(raw)) return raw.filter((id) => typeof id === "string" && id.length > 0);
+        if (typeof raw !== "string") return [];
+        try {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) return readPlanPurchaseIds(parsed);
+        } catch {}
+        // Older imports stored arrays as strings with single-quoted identifiers.
+        if (!/^\s*\[\s*(?:'[\w-]+'(?:\s*,\s*'[\w-]+')*)?\s*\]\s*$/.test(raw)) return [];
+        return Array.from(raw.matchAll(/'([\w-]+)'/g), (m) => m[1]);
       };
-
-      /* ═══ أقساط لسه ماجتش (أصل القسط اللي هيتحسب في كشوف جاية) ═══
-         المديونية فيها سعر المشتريات المقسطة كله، لكن المطلوب سداده في الكشف = المشتريات العادية + أقساط الشهر بس.
-         الأصل اللي لسه معاده ماجاش مش مطلوب في الكشف ده. */
-      const planPrincipalInDebt = (plan, data, card, asOfDate) => {
+      const getPlanChargeDates = (plan, card) => {
+        const start = getMonthIndex(plan.startMonth);
+        const year = Number(plan.startYear);
+        const months = Math.round(safeNumber(plan.months));
+        if (start < 0 || !Number.isInteger(year) || year < 1 || months < 1 || months > 1200) return [];
+        const { statementDay } = getCardCycleParams(card);
+        const day = Math.round(Math.max(1, Math.min(31, safeNumber(plan.chargeDay) || statementDay)));
+        return Array.from({ length: months }, (_, i) =>
+          new Date(year, start + i, Math.min(day, new Date(year, start + i + 1, 0).getDate())));
+      };
+      const planPurchasesInLedger = (plan, data, card) => {
+        const ids = new Set(readPlanPurchaseIds(plan.linkedTxIds));
+        const method = getCardMethod(card);
+        const rows = (data?.transactions || []).filter((t) => {
+          if (!t || t.type !== "expense" || t.status !== "paid" || t.source === "void" || isInstallmentDueTx(t) || isCardPaymentTx(t, card.id)) return false;
+          return t.linkedCardId == null || t.linkedCardId === ""
+            ? t.method === method : sameCardId(t.linkedCardId, card.id);
+        });
+        const linked = rows.filter((t) => ids.has(t.id) || t.installmentPlanId === plan.id || t.linkedPlanId === plan.id);
+        if (linked.length || ids.size) return linked;
+        // A converted Amazon purchase may lack an ID after older imports. Only
+        // accept a unique paid purchase on this card, matching principal and merchant,
+        // shortly before documented enrollment, and not claimed by another plan.
+        const amazon = /amazon|[اأإ]مازون/i;
+        if (!amazon.test(plan.note || "") || !/^\d{4}-\d{2}-\d{2}$/.test(plan.enrolledAt || "")) return [];
+        const principal = roundMoney(getPlanPrincipal(plan));
+        const enrolled = parseISODate(plan.enrolledAt);
+        if (principal <= 0 || !enrolled) return [];
+        const earliest = new Date(enrolled); earliest.setDate(earliest.getDate() - 7);
+        const otherPlans = (data?.cardInstallments || []).filter((p) => p.id !== plan.id && sameCardId(p.cardId, card.id) && p.status !== "cancelled");
+        if (otherPlans.some((p) => roundMoney(getPlanPrincipal(p)) === principal && amazon.test(p.note || ""))) return [];
+        const claimed = new Set(otherPlans.flatMap((p) => readPlanPurchaseIds(p.linkedTxIds)));
+        const candidates = rows.filter((t) => {
+          const date = parseISODate(t.date);
+          return !claimed.has(t.id) && !t.installmentPlanId && !t.linkedPlanId && date && date >= earliest && date <= enrolled &&
+            roundMoney(t.amount) === principal && amazon.test(t.description || "");
+        });
+        return candidates.length === 1 ? candidates : [];
+      };
+      const planPrincipalInDebt = (plan, data, card, asOfDate, linkedPurchases = null) => {
         const upper = new Date(asOfDate).getTime();
-        const ids = Array.isArray(plan.linkedTxIds) ? plan.linkedTxIds : [];
-        const purchases = (data?.transactions || []).filter((t) =>
-          t && t.type === "expense" && t.source !== "void" &&
-          (((t.installmentPlanId === plan.id || t.linkedPlanId === plan.id) && t.source === "installment-purchase") || ids.includes(t.id)),
-        );
-        if (purchases.length > 0) {
-          return purchases.some((t) => {
-            if (t.status !== "paid") return false;
-            const d = parseISODate(t.date);
-            return d && d.getTime() <= upper;
-          });
-        }
-        // مفيش حركة شراء مربوطة: لو الخطة بدأت قبل الرصيد الافتتاحي فأصلها داخل الرصيد الافتتاحي
+        const purchases = linkedPurchases?.get(plan.id) || planPurchasesInLedger(plan, data, card);
+        if (purchases.length) return purchases.some((t) => {
+          const d = parseISODate(t.date);
+          return d && d.getTime() <= upper;
+        });
+        if (readPlanPurchaseIds(plan.linkedTxIds).length) return false;
         const od = parseISODate(card.openingDebtDate || card.openingDate);
-        if (!od) return false;
         const startIdx = getMonthIndex(plan.startMonth);
-        if (startIdx < 0) return false;
-        return safeNumber(plan.startYear, 2026) * 12 + startIdx <= od.getFullYear() * 12 + od.getMonth();
+        return !!od && startIdx >= 0 && safeNumber(plan.startYear, 2026) * 12 + startIdx <= od.getFullYear() * 12 + od.getMonth();
       };
-      /* ═══ V93 — عدد الأقساط اللي اتقدمت لحد تاريخ الكشف (بالتاريخ مش بالشهر) ═══
-         القسط بيدخل الكشف لو يوم خصمه (chargeDay) <= يوم الكشف.
-         لو الخطة فيها billedThrough (عدد الأقساط المفوترة) بنستخدمه زي ما هو. */
-      const countBilledInstallments = (plan, statementDate) => {
-        const eff = Math.round(safeNumber(plan.effMonths ?? plan.months, 0));
-        if (!(eff > 0)) return 0;
+      const countBilledInstallments = (plan, statementDate, card) => {
+        const dates = getPlanChargeDates(plan, card);
         if (plan.billedThrough !== undefined && plan.billedThrough !== null && plan.billedThrough !== "" && Number.isFinite(Number(plan.billedThrough))) {
-          return Math.max(0, Math.min(eff, Math.round(Number(plan.billedThrough))));
+          return Math.max(0, Math.min(dates.length, Math.round(Number(plan.billedThrough))));
         }
-        const startIdx = getMonthIndex(plan.startMonth);
-        if (startIdx < 0) return 0;
-        const startYear = safeNumber(plan.startYear, 2026);
-        const chargeDay = Math.max(1, Math.min(28, safeNumber(plan.chargeDay, 1)));
-        let billed = 0;
-        for (let k = 0; k < eff; k++) {
-          const y = startYear + Math.floor((startIdx + k) / 12);
-          const m = (startIdx + k) % 12;
-          if (new Date(y, m, chargeDay) > statementDate) break;
-          billed++;
-        }
-        return billed;
+        return dates.filter((date) => date <= statementDate).length;
       };
-      const computeUnbilledPrincipal = (plans, statementDate, data, card, asOfDate) => {
+      const computeUnbilledPrincipal = (plans, statementDate, data, card, asOfDate, linkedPurchases = null) => {
         let sum = 0;
         (plans || []).forEach((plan) => {
           if (plan.status === "cancelled" || plan.completed) return;
-          const eff = Math.round(safeNumber(plan.effMonths ?? plan.months, 0));
-          if (!(eff > 0)) return;
-          const billed = countBilledInstallments(plan, statementDate);
-          const slotsAfter = Math.max(0, eff - billed);
-          if (slotsAfter <= 0) return;
-          if (!planPrincipalInDebt(plan, data, card, asOfDate)) return;
+          const slotsAfter = Math.max(0, getPlanChargeDates(plan, card).length - countBilledInstallments(plan, statementDate, card));
+          if (!slotsAfter || !planPrincipalInDebt(plan, data, card, asOfDate, linkedPurchases)) return;
           const monthly = safeNumber(plan.monthlyAmount);
+          const financed = getPlanFinancedTotal(plan);
+          const principalShare = financed > 0 ? Math.min(1, Math.max(0, getPlanPrincipal(plan) / financed)) : 1;
           const declared = safeNumber(plan.remainingAmount);
           const bySlots = slotsAfter * monthly;
-          sum += declared > 0 ? Math.min(declared, bySlots) : bySlots;
+          sum += (declared > 0 ? Math.min(declared, bySlots) : bySlots) * principalShare;
         });
         return sum;
       };
+      const computeInstallmentsInStatement = (plans, start, end, card, isOpen) =>
+        plans.reduce((sum, plan) => {
+          if (plan.status === "cancelled" || (isOpen && plan.completed)) return sum;
+          // Advance payments cover the first scheduled periods. Do not shorten
+          // the end of the contractual schedule when forecasting later periods.
+          const charges = getPlanChargeDates(plan, card).slice(Math.max(0, safeNumber(plan.advanceCount)));
+          return sum + charges.filter((date) => date > start && date <= end).length * safeNumber(plan.monthlyAmount);
+        }, 0);
 
       /* ═══════════════ STATEMENT ENGINE (V90 — minDue FIX) ═══════════════ */
       /* مبلغ كشف البنك لكل دورة (اختياري). الشكل:
@@ -4272,6 +4290,8 @@ const getCycleRange = (card, cycleKey) => {
           });
 
         const instInfo = computeCardInstallmentsInfo(data, card, now);
+        const linkedPurchases = new Map(instInfo.plans.map((plan) => [plan.id, planPurchasesInLedger(plan, data, card)]));
+        const knownPurchaseIds = new Set([...linkedPurchases.values()].flatMap((rows) => rows.map((t) => t.id)));
 
         const cycleKeysSet = new Set();
         allTxs.forEach((t) => {
@@ -4289,14 +4309,11 @@ const getCycleRange = (card, cycleKey) => {
         }
 
         instInfo.plans.forEach((plan) => {
-          if (plan.status === "cancelled") return;
-          const startIdx = getMonthIndex(plan.startMonth);
-          if (startIdx < 0) return;
-          for (let i = 0; i < (plan.effMonths ?? plan.months); i++) {
-            const totalIdx = startIdx + i;
-            const m = totalIdx % 12;
-            const y = safeNumber(plan.startYear, 2026) + Math.floor(totalIdx / 12);
-            cycleKeysSet.add(`${y}-${String(m + 1).padStart(2, "0")}`);
+          for (const charge of getPlanChargeDates(plan, card)) {
+            const cy = charge.getDate() > Math.min(getCardCycleParams(card).statementDay,
+              new Date(charge.getFullYear(), charge.getMonth() + 1, 0).getDate())
+              ? new Date(charge.getFullYear(), charge.getMonth() + 1, 1) : charge;
+            cycleKeysSet.add(`${cy.getFullYear()}-${String(cy.getMonth() + 1).padStart(2, "0")}`);
           }
         });
 
@@ -4366,20 +4383,9 @@ const getCycleRange = (card, cycleKey) => {
           const paymentsInCycle = cycleTxs
             .filter((t) => isCardPaymentTx(t, card.id))
             .reduce((s, t) => s + safeNumber(t.amount), 0);
-          // ═══ V90 — الأقساط المستحقة في هذه الدورة (لكل خطة نشطة) ═══
-          let installmentsDueThisCycle = 0;
-          // القسط بيتحسب في كشف شهره (شهر تاريخ الكشف)، مش في شهر تاريخ السداد
-          const dueYM = statementDate.getFullYear() * 12 + statementDate.getMonth();
-          instInfo.plans.forEach((plan) => {
-            if (plan.status === "cancelled") return;
-            const pStartIdx = getMonthIndex(plan.startMonth);
-            if (pStartIdx < 0) return;
-            const pStartYM = safeNumber(plan.startYear, 2026) * 12 + pStartIdx;
-            const diff = dueYM - pStartYM;
-            if (diff >= 0 && diff < (plan.effMonths ?? plan.months)) {
-              installmentsDueThisCycle += plan.monthlyAmount;
-            }
-          });
+          const installmentsDueThisCycle = roundMoney(computeInstallmentsInStatement(
+            instInfo.plans, cycleStart, statementDate, card, upperTime < statementTs,
+          ));
 
           const openingBalance = runningBalance;
           const closingBalance = openingBalance + purchases - refunds - paymentsInCycle;
@@ -4409,17 +4415,10 @@ const getCycleRange = (card, cycleKey) => {
 
           // 1. احسب الرصيد غير المقسط
           // أصل الأقساط اللي لسه ماجاش معادها (مش مطلوب في الكشف ده)
-          const unbilledRaw = computeUnbilledPrincipal(instInfo.plans, statementDate, data, card, Math.min(cycleEndTs, upperTime));
+          const unbilledRaw = computeUnbilledPrincipal(instInfo.plans, statementDate, data, card, Math.min(cycleEndTs, upperTime), linkedPurchases);
           const unbilledPrincipal = Math.min(Math.max(0, closingBalance), unbilledRaw);
 
-          // 3 (قبل). أقساط الشهر المستحقة في هذه الدورة
-          const installmentsDue = instInfo.plans
-            .filter((p) =>
-              !p.completed &&
-              p.status !== "cancelled" &&
-              isPlanDueInCycle(p, cycleKey, statementDate)
-            )
-            .reduce((s, p) => s + safeNumber(p.monthlyAmount), 0);
+          const installmentsDue = installmentsDueThisCycle;
           const nonInstallmentBalance = Math.max(0, closingBalance - unbilledPrincipal - installmentsDue);
 
           // 2. الحد الأدنى الأساسي (5% من غير المقسط)
@@ -4431,16 +4430,28 @@ const getCycleRange = (card, cycleKey) => {
           const minDueEstimated = roundMoney(Math.min(minBase + installmentsDue, Math.max(0, closingBalance - unbilledPrincipal)));
 
           // 5. الرصيد الكامل المستحق (وليس الحد الأدنى)
-          const totalDueEstimated = Math.max(0, closingBalance - unbilledPrincipal);
+          const principalBasedEstimate = Math.max(0, closingBalance - unbilledPrincipal);
+          const previous = cycles[cycles.length - 1];
+          const hasPriorBankStatement = upperTime < statementTs && previous?.statementSource === "bank" &&
+            previous.statementDateISO === range.cycleStartISO;
+          const useBankAnchoredEstimate = hasPriorBankStatement && Math.abs(refunds) < 0.005 &&
+            (Math.abs(purchases) < 0.005 || (paymentsInCycle + 0.005 >= previous.totalDue && principalBasedEstimate + 0.005 < installmentsDue));
+          // Use the last bank bill and recorded payments when only payments arrived,
+          // or when the ledger would otherwise bill less than the scheduled installments.
+          // Add new retail expenses, not the whole principal of a known financed purchase.
+          const retailPurchases = useBankAnchoredEstimate ? cycleTxs
+            .filter((t) => t.type === "expense" && !isCardPaymentTx(t, card.id) && !knownPurchaseIds.has(t.id))
+            .reduce((sum, t) => sum + safeNumber(t.amount), 0) : 0;
+          const totalDueEstimated = useBankAnchoredEstimate
+            ? Math.max(0, roundMoney(previous.totalDue + installmentsDue + retailPurchases - paymentsInCycle))
+            : principalBasedEstimate;
 
           // 5ب. مبلغ البنك لو مسجل للدورة دي بياخد الأولوية على التقدير
           const stmtOverride = getStatementOverride(card, cycleKey);
           const totalDue = stmtOverride ? stmtOverride.total : totalDueEstimated;
           // ═══ V93 — أصل الأقساط أكبر من الرصيد كله = بيانات ناقصة، مش رقم نتخيله ═══
           const impossibleData = !stmtOverride && unbilledRaw > Math.max(0, closingBalance) + 1;
-          const minDue = stmtOverride
-            ? roundMoney(Math.min(stmtOverride.min !== null ? stmtOverride.min : minDueEstimated, totalDue))
-            : minDueEstimated;
+          const minDue = roundMoney(Math.min(stmtOverride?.min ?? minDueEstimated, totalDue));
 
           /* ✅ V94 — الدفعة تتحسب مرة واحدة بس:
              - اللي بيسدد الكشف = مدفوعات النافذة، بحد أقصى مبلغ الكشف نفسه (مش أكتر).
@@ -4486,6 +4497,7 @@ const getCycleRange = (card, cycleKey) => {
             unbilledRaw: roundMoney(unbilledRaw),
             impossible: impossibleData,
             estimateTotal: roundMoney(totalDueEstimated),
+            estimateBasis: useBankAnchoredEstimate ? "previous-bank-statement" : "ledger-less-future-principal",
             unexplained: stmtOverride ? roundMoney(totalDue - totalDueEstimated) : null,
             creditOut,
             financeCharges, lateFee,
@@ -4700,7 +4712,7 @@ const getCycleRange = (card, cycleKey) => {
         }
 
         const nextCycleEstimate = openCycle
-          ? Math.max(Math.max(0, openCycle.totalDue), openCycle.installmentsDueThisCycle)
+          ? Math.max(0, openCycle.totalDue)
           : activePlans.length > 0
             ? installmentsThisMonth
             : 0;
