@@ -5206,14 +5206,35 @@ const getCycleRange = (card, cycleKey) => {
         }
         return r; // تعارض على قيمة بسيطة: السحابة لها الأولوية
       };
+      const CLEARABLE_SYNC_LOGS = [
+        ["auditLog", "auditLogClearedAt", "ts"],
+        ["deletedTxArchive", "deletedTxArchiveClearedAt", "deletedAt"],
+      ];
+      const syncLogTime = (v) => {
+        if (v === null || v === undefined || v === "") return 0;
+        const n = typeof v === "number" || /^\d+$/.test(String(v)) ? Number(v) : Date.parse(v);
+        return Number.isFinite(n) && n > 0 ? n : 0;
+      };
+      const pruneClearedSyncLog = (items, clearedAt, dateField) => {
+        const rows = Array.isArray(items) ? items : [];
+        const at = syncLogTime(clearedAt);
+        return at ? rows.filter((r) => syncLogTime(r?.[dateField]) > at) : rows;
+      };
       const mergeCloudFields = (base, local, remote) => {
         const out = {};
-        if (!base || !local || !remote) return out;
-        Object.keys({ ...local, ...remote }).forEach((k) => {
+        if (!local || !remote) return out;
+        if (base) Object.keys({ ...local, ...remote }).forEach((k) => {
           if (SYNC_HANDLED_KEYS.has(k) || k.indexOf("__") === 0) return;
           const v = syncMerge3(base[k], local[k], remote[k], k);
           if (v !== undefined) out[k] = v;
         });
+        for (const [log, stamp, dateField] of CLEARABLE_SYNC_LOGS) {
+          const clearedAt = Math.max(syncLogTime(base?.[stamp]), syncLogTime(local[stamp]), syncLogTime(remote[stamp]));
+          if (!clearedAt) continue;
+          const combined = syncMergeList(base?.[log], local[log], remote[log], true);
+          out[stamp] = clearedAt;
+          out[log] = pruneClearedSyncLog(combined, clearedAt, dateField);
+        }
         return out;
       };
       /* ═══ V96 — دمج المعاملات عند الحفظ (دالة نقية قابلة للاختبار) ═══
@@ -5420,7 +5441,7 @@ const getCycleRange = (card, cycleKey) => {
           });
         }
 
-        const auditLog = Array.isArray(parsed.auditLog) ? parsed.auditLog.slice(0, 1000) : [];
+        const auditLog = pruneClearedSyncLog(parsed.auditLog, parsed.auditLogClearedAt, "ts").slice(0, 1000);
         const deleteRequests = Array.isArray(parsed.deleteRequests) ? parsed.deleteRequests : [];
 
         const { openingBalance2026: _drop, ...rest } = parsed;
@@ -5454,7 +5475,7 @@ const getCycleRange = (card, cycleKey) => {
           cardInstallments,
           settledHanyMonths,
           deletedTxIds,
-          deletedTxArchive: migratedArchive.slice(-500),
+          deletedTxArchive: pruneClearedSyncLog(migratedArchive, parsed.deletedTxArchiveClearedAt, "deletedAt").slice(-500),
           legacyArchiveMigrated: true,
           deletedDefaultIds,
           auditLog,
@@ -16810,7 +16831,7 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
             title: "تفريغ الأرشيف", message: `سيتم حذف ${archive.length} سجل نهائياً`,
             onConfirm: () => {
               saveHistory();
-              dispatch({ type: "SET_DATA", payload: { ...data, deletedTxArchive: [], deletedTxIds: [] } });
+              dispatch({ type: "SET_DATA", payload: { ...data, deletedTxArchive: [], deletedTxArchiveClearedAt: Date.now() } });
               addNotification({ type: "success", title: "تم التفريغ" });
               dispatch({ type: "HIDE_CONFIRM" });
             },
@@ -16840,7 +16861,7 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
             type: "SHOW_CONFIRM", danger: true,
             title: "تفريغ سجل التدقيق", message: `سيتم مسح ${auditLog.length} سجل تدقيق`,
             onConfirm: () => {
-              dispatch({ type: "SET_DATA", payload: { ...data, auditLog: [] } });
+              dispatch({ type: "SET_DATA", payload: { ...data, auditLog: [], auditLogClearedAt: Date.now() } });
               dispatch({ type: "HIDE_CONFIRM" });
             },
             onCancel: () => dispatch({ type: "HIDE_CONFIRM" }),
