@@ -8,7 +8,7 @@ const slice = (a, b) => {
   return src.slice(i, j);
 };
 const body = slice("      const normalizeSubCardLimits = (raw) => {", "      const computeSubCardUsage = (data, card) => {");
-const { normalizeSubCardLimits, setSubCardLimitOn } = new Function(body + "; return { normalizeSubCardLimits, setSubCardLimitOn };")()
+const { normalizeSubCardLimits, setSubCardLimitOn, parseSubCardLimit } = new Function(slice("      const toEnglishDigits =", "      const parseNumberInput =") + body + "; return { normalizeSubCardLimits, setSubCardLimitOn, parseSubCardLimit };")()
 
 let n = 0;
 const t = (name, fn) => { fn(); n++; console.log("ok -", name); };
@@ -30,11 +30,11 @@ t("صفر أو فاضي = مسح الحد", () => {
 });
 t("نص غير رقمي بيتجاهل (ومش بيكسر الحد الحالي)", () => {
   const card = { id: 4, subCardLimits: { "1186": 19800 } };
-  assert.deepStrictEqual(setSubCardLimitOn(card, "1186", "abc").subCardLimits, {});
+  assert.deepStrictEqual(setSubCardLimitOn(card, "1186", "abc").subCardLimits, { "1186": 19800 });
   assert.deepStrictEqual(setSubCardLimitOn(card, "1186", "  ").subCardLimits, {});
 });
 t("رقم سالب مرفوض", () => {
-  assert.deepStrictEqual(setSubCardLimitOn({ id: 4 }, "1186", "-500").subCardLimits, {});
+  assert.deepStrictEqual(setSubCardLimitOn({ id: 4, subCardLimits: { "1186": 19800 } }, "1186", "-500").subCardLimits, { "1186": 19800 });
 });
 t("كسور بتتقرب لقرشين", () => {
   assert.strictEqual(setSubCardLimitOn({ id: 4 }, "1186", "19800.456").subCardLimits["1186"], 19800.46);
@@ -49,4 +49,16 @@ t("normalizeSubCardLimits بيشيل القيم الغلط ويحوّل المف
   assert.deepStrictEqual(normalizeSubCardLimits(null), {});
 });
 
+t("الأرقام العربية والفارسية والفواصل العشرية", () => {
+  assert.strictEqual(parseSubCardLimit("١٩٬٨٠٠٫٥٠"), 19800.5);
+  assert.strictEqual(parseSubCardLimit("۱۹۸۰۰.۵"), 19800.5);
+  assert.strictEqual(parseSubCardLimit("19800."), 19800);
+});
+t("اللصق المخلوط لا يتحوّل لرقم ولا يمسح الحد", () => {
+  const card = { subCardLimits: { "1186": 19800 } };
+  for (const str of ["1,2", "1abc99", "1..2", "0.001", "1e3", "99999999999999999"]) {
+    assert.strictEqual(parseSubCardLimit(str), null);
+    assert.strictEqual(setSubCardLimitOn(card, "1186", str), card);
+  }
+});
 console.log(n + " tests passed");
