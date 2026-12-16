@@ -43,14 +43,14 @@ t("مشتريات 5 نوفمبر تدخل كشف 10 نوفمبر، ومشتري�
   assert.strictEqual(p.nextDueDateISO, "2026-12-05"); // مش 5 نوفمبر
 });
 
-t("قسط اتدفع قبل شهر البداية بيقصّر الجدول (مفيش قسط وهمي)", () => {
+t("قسط مدفوع مقدمًا يغطي أول ميعاد من غير حذف آخر ميعاد", () => {
   const card = mk({ statementDay: 1, dueDay: 25, id: 4, bank: "ADIB Egypt", name: "Tainum" });
   const plan = { id: "p1", cardId: 4, months: 3, startMonth: "نوفمبر", startYear: 2026, totalAmount: 3000, monthlyAmount: 1000, paidAmount: 1000, status: "active" };
   const data = { cards: [card], cardInstallments: [plan], transactions: [
     tx({ id: "adv", date: "2026-10-20", amount: 1000, linkedCardId: 4, source: "card-payment-plan", linkedPlanId: "p1", category: "الالتزامات البنكية والتمويلية" }) ] };
   const p = E.computeCardPaymentPrediction(data, card, D(2027, 1, 20));
   const withInst = p.cycles.filter((c) => c.installmentsDueThisCycle > 0).map((c) => c.cycleKey);
-  assert.deepStrictEqual(withInst, ["2026-11", "2026-12"]);
+  assert.deepStrictEqual(withInst, ["2026-12", "2027-01"]);
 });
 
 t("خطة عادية (بدون دفعة مقدمة) بتفضل بعدد شهورها كامل", () => {
