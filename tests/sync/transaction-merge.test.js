@@ -68,11 +68,13 @@ t("قيد موجود على السحابة بس (كتابة خارجية) بيت
   assert.strictEqual(byId.A, 10);
 });
 
-/* ٦) سقف deletedTxIds */
-t("deletedTxIds بيتقصّر على آخر 500", () => {
+/* ٦) deletedTxIds من غير سقف 500 — القص بقى على حجم المستند وقت الحفظ، مش على عدد */
+t("deletedTxIds بيحتفظ بكل الأيديهات", () => {
   const ids = Array.from({ length: 600 }, (_, i) => "D" + i);
   const out = merge([], [], ids, []);
-  assert.strictEqual(out.deletedTxIds.length, 500);
+  assert.strictEqual(out.deletedTxIds.length, 600);
+  const more = Array.from({ length: 2000 }, (_, i) => "E" + i);
+  assert.strictEqual(merge([], [], more, []).deletedTxIds.length, 2000);
 });
 
 console.log(n + " tests passed");
