@@ -3893,17 +3893,39 @@ function getSunTimes(date, lat, lng, fajrAngle, ishaAngle) {
           });
         }
 
+        /* حداثة الحساب = آخر قيد فعلي عليه بتاريخ ≤ النهاردة، مش تاريخ الرصيد الافتتاحي.
+           initialDate بيتكتب مرة واحدة عند بداية الدفتر، فكان بيظهر «+30 يوم» على حسابات بتتحرك كل يوم.
+           المحافظ الثابتة (رصيد ≤ 1 جنيه أو بلا أي قيود) مش مشكلة. */
+        const todayEndTs = endOfToday().getTime();
+        const lastActivityTs = {};
+        (transactions || []).forEach((t) => {
+          if (!t || !ACCOUNT_KEYS.includes(t.method)) return;
+          const d = parseISODate(t.date);
+          if (!d) return;
+          const ts = dayStart(d).getTime();
+          if (ts > todayEndTs) return;
+          if (!lastActivityTs[t.method] || ts > lastActivityTs[t.method]) lastActivityTs[t.method] = ts;
+        });
+        const isStaticWallet = (k) =>
+          WALLET_ONLY_KEYS.includes(k) && (!lastActivityTs[k] || Math.abs(safeNumber(liveBalances?.[k])) <= 1);
         const staleAccounts = ACCOUNT_KEYS.filter((k) => {
-          const lastUpd = data.accountsData?.[k]?.initialDate || data.accountsData?.[k]?.lastUpdated;
-          if (!lastUpd) return true;
-          const d = parseISODate(lastUpd);
-          return d && now - d.getTime() > 30 * dayMs;
+          if (isStaticWallet(k)) return false;
+          const ts = lastActivityTs[k];
+          if (!ts) return true;
+          return now - ts > 30 * dayMs;
         });
         if (staleAccounts.length > 0) {
           issues.push({
             severity: "info",
-            title: `${staleAccounts.length} حساب لم يُحدّث من 30+ يوم`,
-            description: staleAccounts.map((k) => ACCOUNT_SHORT_NAMES[k]).join("، "),
+            weight: 0,
+            title: `${staleAccounts.length} حساب بلا حركة من 30+ يوم`,
+            description: staleAccounts
+              .map((k) => {
+                const ts = lastActivityTs[k];
+                const days = ts ? Math.floor((now - ts) / dayMs) : null;
+                return `${ACCOUNT_SHORT_NAMES[k]}${days === null ? " (بلا قيود)" : ` (آخر حركة ${days} يوم)`}`;
+              })
+              .join("، "),
           });
         }
 
@@ -3929,11 +3951,24 @@ function getSunTimes(date, lat, lng, fajrAngle, ishaAngle) {
           });
         }
 
+        /* البنود اللي وزنها صفر بتظهر للعلم من غير ما تنقص النسبة. */
         const penalties = { danger: 25, warning: 10, info: 3 };
-        const totalPenalty = issues.reduce((s, i) => s + (penalties[i.severity] || 0), 0);
+        const totalPenalty = issues.reduce((s, i) => s + (i.weight === 0 ? 0 : penalties[i.severity] || 0), 0);
         const score = Math.max(0, 100 - totalPenalty);
 
-        return { issues, score };
+        /* آخر مطابقة رصيد مع البنك لكل حساب، منفصلة عن حداثة الحركة. */
+        const reconciliations = ACCOUNT_KEYS.map((k) => {
+          const iso = data.accountsData?.[k]?.lastReconciledAt || null;
+          const d = iso ? parseISODate(iso) : null;
+          return {
+            key: k,
+            label: ACCOUNT_SHORT_NAMES[k],
+            lastReconciledAt: iso,
+            days: d ? Math.floor((now - d.getTime()) / dayMs) : null,
+          };
+        });
+
+        return { issues, score, reconciliations };
       };
 
       /* ═══════════════ CARD INSTALLMENTS ENGINE (V90) ═══════════════ */
@@ -16667,7 +16702,7 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
 
       /* ═══════════════ DATA HEALTH CONTENT ═══════════════ */
       const DataHealthContent = ({ data, transactions, cards, updatedLoans, liveBalances, dispatch }) => {
-        const { issues, score } = useMemo(
+        const { issues, score, reconciliations } = useMemo(
           () => checkDataIntegrity(data, transactions, cards, updatedLoans, liveBalances),
           [data, transactions, cards, updatedLoans, liveBalances],
         );
@@ -16688,7 +16723,11 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
                 <div className={`h-full transition-all ${scoreColor === "emerald" ? "bg-emerald-500" : scoreColor === "amber" ? "bg-amber-500" : "bg-red-500"}`} style={{ width: `${score}%` }}></div>
               </div>
               <p className="text-[11px] mt-2" style={{ color: "var(--text-muted)" }}>
-                {score === 100 ? "✨ كل شيء ممتاز!" : `${issues.length} مشكلة تحتاج انتباهك`}
+                {score === 100
+                  ? issues.length
+                    ? "✨ كل شيء ممتاز — فيه بنود للعلم بس"
+                    : "✨ كل شيء ممتاز!"
+                  : `${issues.length} مشكلة تحتاج انتباهك`}
               </p>
             </div>
 
@@ -16720,6 +16759,30 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
                 })}
               </div>
             )}
+
+            <div className="card">
+              <h3 className="text-xs font-black mb-2 flex items-center gap-2">
+                <Info size={14} /> آخر مطابقة رصيد مع البنك
+              </h3>
+              <div className="space-y-1">
+                {reconciliations.map((r) => (
+                  <div key={r.key} className="flex items-center justify-between text-[11px] gap-2">
+                    <span style={{ color: "var(--text-secondary)" }}>{r.label}</span>
+                    <bdi
+                      className="money tabular"
+                      style={{ color: r.days === null || r.days > 30 ? "var(--warning)" : "var(--text-muted)" }}
+                    >
+                      {r.lastReconciledAt
+                        ? `${r.lastReconciledAt}${r.days !== null ? ` · ${r.days} يوم` : ""}`
+                        : "لم تُسجّل"}
+                    </bdi>
+                  </div>
+                ))}
+              </div>
+              <p className="text-[9px] mt-2 leading-relaxed" style={{ color: "var(--text-muted)" }}>
+                بتتسجّل لما تعدّل الرصيد الافتتاحي للحساب بعد مطابقته مع كشف البنك. البند ده للعلم ومش بينقص النسبة.
+              </p>
+            </div>
           </div>
         );
       };
@@ -17490,6 +17553,7 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
               ...localAccounts[k], initialBalance: newInit, balance: newInit,
               initialDate: oldInit !== newInit ? today : localAccounts[k]?.initialDate || null,
               lastUpdated: oldInit !== newInit ? today : localAccounts[k]?.lastUpdated || null,
+              lastReconciledAt: oldInit !== newInit ? today : localAccounts[k]?.lastReconciledAt || null,
               providerKey: localAccounts[k]?.providerKey || oldProviderKey,
               type: localAccounts[k]?.type || oldType,
             };
