@@ -4546,7 +4546,7 @@ const getCycleRange = (card, cycleKey) => {
       /* اسم حامل الكارت الفرعي (اختياري): card.subCardHolders = { "2014": "shimaa aly" } */
       const getSubCardHolders = (card) => (card && typeof card.subCardHolders === "object" && card.subCardHolders) || {};
       /* ═══ V97 — تعديل حدود الكروت الفرعية من الإعدادات (دوال نقية قابلة للاختبار) ═══
-         الحد = رقم موجب · 0 أو فاضي = مسح الحد · أي نص غير رقمي يتجاهل ومش بيكسر الحفظ. */
+         الحد = رقم موجب · 0 أو فاضي = مسح الحد · القيم غير الصالحة لا تستبدل الحد الحالي. */
       const normalizeSubCardLimits = (raw) => {
         const out = {};
         const src = raw && typeof raw === "object" ? raw : {};
@@ -4556,11 +4556,21 @@ const getCycleRange = (card, cycleKey) => {
         });
         return out;
       };
+      const parseSubCardLimit = (rawValue) => {
+        const text = toEnglishDigits(String(rawValue ?? "")).trim().replace(/٫/g, ".").replace(/٬/g, ",");
+        if (!text) return 0;
+        if (!/^(?:(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d*)?|\.\d+)$/.test(text)) return null;
+        const value = Number(text.replace(/,/g, ""));
+        if (!Number.isFinite(value) || !Number.isSafeInteger(Math.round(value * 100))) return null;
+        const rounded = Math.round(value * 100) / 100;
+        return value > 0 && rounded === 0 ? null : rounded;
+      };
       const setSubCardLimitOn = (card, last4, rawValue) => {
-        const limits = { ...(card && card.subCardLimits ? card.subCardLimits : {}) };
+        const v = parseSubCardLimit(rawValue);
+        if (v === null) return card;
+        const limits = { ...(card?.subCardLimits || {}) };
         const key = String(last4);
-        const v = Number(String(rawValue == null ? "" : rawValue).replace(/[^\d.-]/g, ""));
-        if (Number.isFinite(v) && v > 0) limits[key] = Math.round(v * 100) / 100;
+        if (v > 0) limits[key] = v;
         else delete limits[key];
         return { ...(card || {}), subCardLimits: normalizeSubCardLimits(limits) };
       };
@@ -17398,18 +17408,22 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
         };
         /* V97 — حدود الكروت الفرعية: مقفولة افتراضيًا، وتتفتح بزر صريح، وبتتحفظ بزر الحفظ العام بعد تأكيد */
         const [subLimitsUnlocked, setSubLimitsUnlocked] = useState({});
+        const [subLimitDrafts, setSubLimitDrafts] = useState({});
+        const subLimitDraftKey = (id, last4) => `${id}:${last4}`;
         const handleSubLimitChange = (id, last4, value) => {
-          setLocalCards((prev) => prev.map((c) => (c.id === id ? setSubCardLimitOn(c, last4, value) : c)));
+          setSubLimitDrafts((prev) => ({ ...prev, [subLimitDraftKey(id, last4)]: value }));
           setHasChanges(true);
           isDirtyRef.current = true;
         };
-        const subLimitsDirty = () => {
-          const before = cards || [];
-          return (localCards || []).some((c) => {
-            const orig = before.find((x) => sameCardId(x.id, c.id)) || {};
-            return JSON.stringify(normalizeSubCardLimits(orig.subCardLimits)) !== JSON.stringify(normalizeSubCardLimits(c.subCardLimits));
-          });
-        };
+        const resolveSubLimitDrafts = () => localCards.map((card) =>
+          (card.subCardLast4 || []).reduce((out, last4) => {
+            const value = subLimitDrafts[subLimitDraftKey(card.id, last4)];
+            return value === undefined ? out : setSubCardLimitOn(out, last4, value);
+          }, card));
+        const subLimitsDirty = (nextCards) => nextCards.some((c) => {
+          const orig = (cards || []).find((x) => sameCardId(x.id, c.id)) || {};
+          return canonJSON(normalizeSubCardLimits(orig.subCardLimits)) !== canonJSON(normalizeSubCardLimits(c.subCardLimits));
+        });
 
         const handleCardChange = (id, field, value) => {
           setLocalCards((prev) =>
@@ -17425,7 +17439,11 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
         };
 
         const handleSave = () => {
-          saveHistory();
+          if (Object.values(subLimitDrafts).some((v) => parseSubCardLimit(v) === null)) {
+            addNotification({ type: "error", title: "راجع حدود الكروت الفرعية: اكتب رقم صحيح" });
+            return;
+          }
+          const nextCards = resolveSubLimitDrafts();
           const cleaned = {};
           const today = getLocalISODate();
           ACCOUNT_KEYS.forEach((k) => {
@@ -17441,14 +17459,15 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
               type: localAccounts[k]?.type || oldType,
             };
           });
-          if (subLimitsDirty()) {
+          if (subLimitsDirty(nextCards)) {
             const ok = window.confirm("تأكيد حفظ حدود الكروت الفرعية؟ الحد هيتغير في بيانات التطبيق.");
             if (!ok) return;
           }
+          saveHistory();
           dispatch({ type: "UPDATE_ACCOUNTS", payload: cleaned });
           dispatch({
             type: "UPDATE_CARDS",
-            payload: localCards.map((c) => ({
+            payload: nextCards.map((c) => ({
               ...c, limit: safeNumber(c.limit), openingDebt: safeNumber(c.openingDebt),
               statementDay: Math.min(31, Math.max(1, safeNumber(c.statementDay, 5))),
               openingDebtDate: c.openingDebtDate || getLocalISODate(),
@@ -17463,6 +17482,9 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
             })),
           });
           addNotification({ type: "success", title: "تم الحفظ" });
+          setLocalCards(nextCards);
+          setSubLimitDrafts({});
+          setSubLimitsUnlocked({});
           setHasChanges(false);
           isDirtyRef.current = false;
         };
@@ -17742,19 +17764,27 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
                               const lim = safeNumber((card.subCardLimits || {})[s]);
                               const holder = (card.subCardHolders || {})[s];
                               const unlocked = !!subLimitsUnlocked[card.id];
+                              const draft = subLimitDrafts[subLimitDraftKey(card.id, s)];
+                              const invalidDraft = draft !== undefined && parseSubCardLimit(draft) === null;
+                              const errorId = `subcard-limit-error-${card.id}-${s}`;
                               return (
                                 <div key={s} className="flex items-center gap-2">
                                   <span className="text-[11px] font-black font-mono" dir="ltr">••••{s}</span>
                                   <span className="text-[9px] font-bold flex-1 truncate" style={{ color: "var(--text-muted)" }}>{holder || "—"}</span>
                                   {unlocked ? (
-                                    <input
-                                      type="text" inputMode="decimal" aria-label={`حد الكارت الفرعي ${s}`}
-                                      value={(card.subCardLimits || {})[s] ?? ""}
-                                      onChange={(e) => handleSubLimitChange(card.id, s, e.target.value)}
-                                      placeholder="الحد"
-                                      style={{ width: 104 }}
-                                      className="input-field input-num text-center text-xs py-1.5"
-                                    />
+                                    <div className="flex flex-col items-end gap-1">
+                                      <input
+                                        type="text" inputMode="decimal" aria-label={`حد الكارت الفرعي ${s}`}
+                                        value={draft ?? (card.subCardLimits || {})[s] ?? ""}
+                                        aria-invalid={invalidDraft}
+                                        aria-describedby={invalidDraft ? errorId : undefined}
+                                        onChange={(e) => handleSubLimitChange(card.id, s, e.target.value)}
+                                        placeholder="الحد"
+                                        style={{ width: 104 }}
+                                        className="input-field input-num text-center text-xs py-1.5"
+                                      />
+                                      {invalidDraft && <span id={errorId} className="text-[10px] font-bold text-red-600">اكتب رقم صالح</span>}
+                                    </div>
                                   ) : (
                                     <span className="text-[11px] font-black money tabular" dir="ltr">{lim > 0 ? fmt(lim) : "—"}</span>
                                   )}
@@ -17764,7 +17794,7 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
                           </div>
                           <p className="text-[9px] font-bold mt-2" style={{ color: "var(--text-muted)" }}>
                             {subLimitsUnlocked[card.id]
-                              ? "عدّل الحد ثم اضغط «حفظ» فوق — هيسألك تأكيد قبل ما يتغيّر."
+                              ? "عدّل الحد ثم اضغط «حفظ». مسح الخانة أو إدخال صفر يشيل الحد بعد التأكيد."
                               : "مقفول للعرض — اضغط «تعديل» عشان تفتح الحدود."}
                           </p>
                         </div>
