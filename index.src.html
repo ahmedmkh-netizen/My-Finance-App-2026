@@ -14849,6 +14849,58 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
         );
       });
 
+      /* تعديل بند متكرر لازم يوصل للقيود المعلقة اللي اتولدت منه ولسه ما اتعمدتش،
+         في حدود [startMonth, endMonth]. المدفوع ما يتلمسش أبدًا، والشهور المقفولة تتخطى. */
+      const recMonthNumber = (year, month) => {
+        const idx = getMonthIndex(month);
+        return idx < 0 ? null : safeNumber(year, 2026) * 12 + idx;
+      };
+      const recRangeNumber = (ym) => {
+        const m = /^(\d{4})-(\d{1,2})$/.exec(String(ym || ""));
+        return m ? Number(m[1]) * 12 + (Number(m[2]) - 1) : null;
+      };
+      const syncRecurringPendingRows = (item, data) => {
+        const rows = Array.isArray(data?.transactions) ? data.transactions : [];
+        if (!item || !item.id) return { transactions: rows, count: 0, changed: false, changedRows: [] };
+        const from = recRangeNumber(item.startMonth);
+        const to = recRangeNumber(item.endMonth);
+        const nowISO = new Date().toISOString();
+        const changedRows = [];
+        const transactions = rows.map((t) => {
+          if (!t || t.sourceRecurringId !== item.id) return t;
+          if (t.status === "paid" || t.status === "void") return t;
+          if (isMonthClosed(data, t.year || 2026, t.month)) return t;
+          const monthNum = recMonthNumber(t.year || 2026, t.month);
+          if (monthNum === null) return t;
+          if (from !== null && monthNum < from) return t;
+          if (to !== null && monthNum > to) return t;
+          const monthIdx = getMonthIndex(t.month);
+          const year = safeNumber(t.year, 2026);
+          const day = Math.max(1, Math.min(31, safeNumber(item.day, 1)));
+          const maxDay = new Date(year, monthIdx + 1, 0).getDate();
+          const nextDate = getLocalISODate(new Date(year, monthIdx, Math.min(day, maxDay)));
+          const next = {
+            ...t,
+            amount: roundMoney(item.amount),
+            description: item.title || t.description,
+            category: normalizeCategory(item.category) || t.category,
+            method: item.method || t.method,
+            date: nextDate,
+            updatedAt: nowISO,
+          };
+          const unchanged = t.amount === next.amount && t.description === next.description &&
+            t.category === next.category && t.method === next.method && t.date === next.date;
+          if (unchanged) return t;
+          changedRows.push({
+            id: t.id,
+            before: { amount: t.amount, description: t.description, category: t.category, method: t.method, date: t.date },
+            after: { amount: next.amount, description: next.description, category: next.category, method: next.method, date: next.date },
+          });
+          return next;
+        });
+        return { transactions, count: changedRows.length, changed: changedRows.length > 0, changedRows };
+      };
+
       /* ═══════════════ RECURRING ITEMS LIST ═══════════════ */
       const RecurringItemsList = memo(function RecurringItemsList(props) {
         const items = props.recurringItems || [];
@@ -21354,8 +21406,22 @@ useEffect(() => {
           };
 
           if (recurringFormData.id) {
-            dispatch({ type: "UPDATE_RECURRING_ITEMS", payload: recurringItems.map((r) => (r.id === recurringFormData.id ? { ...r, ...payload } : r)) });
-            addNotification({ type: "success", title: "تم تحديث البند" });
+            const prevItem = recurringItems.find((r) => r.id === recurringFormData.id) || null;
+            const nextItems = recurringItems.map((r) => (r.id === recurringFormData.id ? { ...r, ...payload } : r));
+            dispatch({ type: "UPDATE_RECURRING_ITEMS", payload: nextItems });
+            const nextItem = nextItems.find((r) => r.id === recurringFormData.id) || payload;
+            const sync = syncRecurringPendingRows(nextItem, data);
+            const audit = buildAuditEntry(AUDIT.UPDATE, "recurringItem", recurringFormData.id, {
+              before: prevItem ? { title: prevItem.title, amount: prevItem.amount, day: prevItem.day, method: prevItem.method, startMonth: prevItem.startMonth, endMonth: prevItem.endMonth } : null,
+              after: { title: payload.title, amount: payload.amount, day: payload.day, method: payload.method, startMonth: payload.startMonth, endMonth: payload.endMonth },
+              note: sync.changed ? `تعديل بند متكرر: ${sync.count} قيد معلق اتحدّث` : "تعديل بند متكرر (مفيش قيود معلقة محتاجة تحديث)",
+            });
+            dispatch({ type: "SET_DATA", payload: {
+              ...data,
+              transactions: sync.changed ? sync.transactions : data.transactions,
+              auditLog: [audit, ...(data.auditLog || [])].slice(0, 1000),
+            } });
+            addNotification({ type: "success", title: sync.changed ? `تم تحديث البند و${sync.count} قيد معلق` : "تم تحديث البند" });
           } else {
             dispatch({ type: "UPDATE_RECURRING_ITEMS", payload: [...recurringItems, { ...payload, id: "r-" + getSafeId() }] });
             addNotification({ type: "success", title: "تمت الإضافة" });
@@ -21367,7 +21433,7 @@ useEffect(() => {
             startMonth: "", endMonth: "", active: true, method: "cash",
             kind: null, linkedLoanSystemId: null, linkedCardId: null, transferChannel: null,
           }});
-        }, [recurringFormData, recurringItems, saveHistory, addNotification]);
+        }, [recurringFormData, recurringItems, data, saveHistory, addNotification]);
 
         const deleteRecurring = useCallback((id) => {
           const pendingFromThis = (data.transactions || []).filter((t) => t.sourceRecurringId === id && t.status !== "paid");
