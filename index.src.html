@@ -3995,15 +3995,22 @@ function getSunTimes(date, lat, lng, fajrAngle, ishaAngle) {
       };
 
       /* ═══════════════ CARD INSTALLMENTS ENGINE (V90) ═══════════════ */
+      /* المسدّد على الخطة = صفوف سداد فعلية مربوطة بالخطة، من أي مصدر (خطة/كونسول/رسالة بنك/يدوي).
+         قبل كده كان بيتطلب source === "card-payment-plan"، فأي سداد مسجّل من مصدر تاني كان بيتحسب
+         صفر والخطة تفضل شايفة نفسها مش مسددة. الشراء الأصلي (installment-purchase) مستثنى لأنه أصل
+         الخطة نفسه مش سداد — لو اتحسب هيتضاعف المدفوع. */
       const getPlanPaidAmount = (plan, data) => {
         if (!plan || !plan.id) return 0;
+        const cardId = plan.cardId;
         return (data?.transactions || [])
-          .filter(
-            (t) =>
-              t.status === "paid" &&
-              (t.linkedPlanId === plan.id || t.installmentPlanId === plan.id) &&
-              t.source === "card-payment-plan",
-          )
+          .filter((t) => {
+            if (!t || t.status !== "paid") return false;
+            if (t.linkedPlanId !== plan.id && t.installmentPlanId !== plan.id) return false;
+            if (t.source === "installment-purchase") return false;
+            if (t.source === "void" || t.source === "carryover") return false;
+            if (t.source === "card-payment-plan" || t.source === "payment-console") return true;
+            return isCardPaymentTx(t, cardId);
+          })
           .reduce((s, t) => s + safeNumber(t.amount), 0);
       };
 
@@ -4104,6 +4111,31 @@ function getSunTimes(date, lat, lng, fajrAngle, ishaAngle) {
         };
       };
 
+      /* القسط الجاي لكل خطة: أول شهر لسه ما اتدفعش (من عدّاد الخطة + السداد المرتبط بيها).
+         بيرجّع { month, year, monthIndex, amount, cardLabel } أو null لو الخطة خلصت. */
+      const getPlanNextInstallment = (plan, card) => {
+        if (!plan || !card) return null;
+        const months = Math.round(safeNumber(plan.months));
+        const startIdx = getMonthIndex(plan.startMonth);
+        if (!months || months <= 0 || startIdx < 0) return null;
+        const financedTotal = getPlanFinancedTotal(plan);
+        const monthlyAmount = safeNumber(plan.monthlyAmount, financedTotal / months);
+        if (monthlyAmount <= 0) return null;
+        const paid = Math.min(safeNumber(plan.paidAmount), financedTotal);
+        const paidCount = Math.min(months, Math.max(0, Math.round(paid / monthlyAmount)));
+        if (paidCount >= months) return null;
+        const startYM = safeNumber(plan.startYear, 2026) * 12 + startIdx;
+        const ym = startYM + paidCount;
+        const monthIndex = ((ym % 12) + 12) % 12;
+        return {
+          month: ALL_MONTHS[monthIndex],
+          year: Math.floor(ym / 12),
+          monthIndex,
+          amount: roundMoney(Math.min(monthlyAmount, Math.max(0, financedTotal - paid))),
+          cardLabel: `${card.bank || ""} ${card.name || ""}`.trim(),
+        };
+      };
+
       const computeCardInstallmentsInfo = (data, card, asOfDate = new Date()) => {
         if (!card)
           return {
@@ -4120,7 +4152,8 @@ function getSunTimes(date, lat, lng, fajrAngle, ishaAngle) {
           totalRemaining += prog.remainingAmount;
           totalPaid += prog.paidAmount;
           if (!prog.completed) currentMonthly += prog.monthlyAmount;
-          return { ...p, ...prog };
+          const enrichedPlan = { ...p, ...prog };
+          return { ...enrichedPlan, nextInstallment: getPlanNextInstallment(enrichedPlan, card) };
         });
         return {
           plans: enriched,
@@ -14071,6 +14104,23 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
           });
         };
 
+        /* مزامنة عدّاد الخطة مع السداد المسجّل فعليًا (سداد مربوط بالخطة أو قسط مستحق معتمد).
+           بتتفتح للمستخدم بس لما يكون فيه سداد مسجّل أكبر من العدّاد — مفيش كتابة تلقائية. */
+        const syncPlanCounter = (plan) => {
+          const stored = safeNumber((data.cardInstallments || []).find((p) => p.id === plan.id)?.paidAmount);
+          const target = safeNumber(plan.paidAmount);
+          if (target <= stored + 0.005) return;
+          saveHistory();
+          const newPlans = (data.cardInstallments || []).map((p) =>
+            p.id === plan.id ? { ...p, paidAmount: roundMoney(target), updatedAt: new Date().toISOString() } : p,
+          );
+          dispatch({ type: "SET_DATA", payload: { ...data, cardInstallments: newPlans } });
+          addNotification({
+            type: "success", title: "تم تحديث عدّاد الخطة",
+            message: `المسدد بقى ${fmt(target)} ج.م — من السداد المسجّل على الكارت`,
+          });
+        };
+
         return (
           <div className="space-y-2">
             <div className="flex justify-between items-center flex-wrap gap-2">
@@ -14096,6 +14146,11 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
                 {info.plans.map((plan) => {
                   const isCancelled = plan.status === "cancelled";
                   const enrollmentDate = formatInstallmentEnrollmentDate(plan.enrolledAt);
+                  const storedPaid = safeNumber(
+                    (data.cardInstallments || []).find((p) => p.id === plan.id)?.paidAmount,
+                  );
+                  const unsyncedPaid = Math.max(0, safeNumber(plan.paidAmount) - storedPaid);
+                  const behindSchedule = !plan.completed && safeNumber(plan.dueAmount) - safeNumber(plan.paidAmount) > 0.005;
                   return (
                     <div
                       key={plan.id} className="p-2.5 rounded-lg"
@@ -14117,6 +14172,22 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
                           {enrollmentDate && (
                             <p className="text-[10px] mt-0.5" style={{ color: "var(--text-secondary)" }}>
                               تاريخ التسجيل: <time dateTime={plan.enrolledAt} dir="ltr" className="money tabular">{enrollmentDate}</time>
+                            </p>
+                          )}
+                          {!isCancelled && !plan.completed && plan.nextInstallment && (
+                            <p className="text-[10px] mt-0.5" style={{ color: "var(--text-secondary)" }}>
+                              القسط الجاي:{" "}
+                              <strong className="money tabular">
+                                {plan.nextInstallment.month} {plan.nextInstallment.year}
+                              </strong>{" "}
+                              — <strong className="money tabular">{fmt(plan.nextInstallment.amount)}</strong> ج.م
+                              {plan.nextInstallment.cardLabel ? ` · داخل سداد ${plan.nextInstallment.cardLabel} الشهري` : ""}
+                            </p>
+                          )}
+                          {!isCancelled && behindSchedule && (
+                            <p className="text-[9px] mt-0.5" style={{ color: "var(--warning)" }}>
+                              الجدول: استحق <strong className="money tabular">{fmt(plan.dueAmount)}</strong> — المسدد{" "}
+                              <strong className="money tabular">{fmt(plan.paidAmount)}</strong>
                             </p>
                           )}
                           {getPlanInterestTotal(plan) > 0.005 && (
@@ -14143,6 +14214,15 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
                           })()}
                         </div>
                         <div className="flex gap-1 flex-shrink-0">
+                          {!isCancelled && unsyncedPaid > 0.005 && (
+                            <button
+                              onClick={() => syncPlanCounter(plan)}
+                              className="btn btn-ghost p-1 text-emerald-500"
+                              title={`مزامنة عدّاد الخطة مع السداد المسجّل (${fmt(unsyncedPaid)})`}
+                            >
+                              <RefreshCcw size={11} />
+                            </button>
+                          )}
                           {!isCancelled && (
                             <button onClick={() => setEditingPlan(plan)} className="btn btn-ghost p-1 text-blue-500" title="تعديل">
                               <Edit size={11} />
