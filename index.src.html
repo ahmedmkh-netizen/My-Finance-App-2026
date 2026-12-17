@@ -1892,6 +1892,29 @@
         LOANS_FINAL_SETTLEMENT_YEAR * 12 + getMonthIndex(LOANS_FINAL_SETTLEMENT_MONTH);
 
       /* ═══════════════ NUMERIC ENGINE ═══════════════ */
+      /* الأرشيف وسجل الحذف من غير سقف صفوف ثابت: بنحتفظ بكل المحذوف،
+         وبنقلّم الأقدم بس لو المستند قرب حد فايرستور (1MiB للوثيقة الواحدة).
+         القص بيحصل في مكان الحفظ نفسه، فكل مسارات الحذف بتستفيد منه. */
+      const DOC_SOFT_LIMIT_BYTES = 900000;
+      const jsonBytesOf = (v) => { try { return JSON.stringify(v).length; } catch (e) { return 0; } };
+      const fitArchiveToDoc = (baseData, archive) => {
+        const rows = Array.isArray(archive) ? archive : [];
+        if (!rows.length) return [];
+        const base = { ...(baseData || {}), deletedTxArchive: [] };
+        /* هامش صغير للأقواس والفواصل، و+1 لكل صف للفاصلة، عشان الحجم النهائي يفضل تحت الحد فعلاً. */
+        let room = DOC_SOFT_LIMIT_BYTES - jsonBytesOf(base) - 64;
+        if (room <= 0) return [];
+        let total = 0;
+        const kept = [];
+        for (let i = rows.length - 1; i >= 0; i--) {
+          const b = jsonBytesOf(rows[i]) + 1;
+          if (total + b > room) break;
+          total += b;
+          kept.push(rows[i]);
+        }
+        return kept.reverse();
+      };
+
       const toPiasters = (v) => {
         const n = Number(v);
         if (!isFinite(n) || isNaN(n)) return 0;
@@ -5317,7 +5340,7 @@ const getCycleRange = (card, cycleKey) => {
         });
         return {
           transactions: sortTransactions(Array.from(mergedMap.values())),
-          deletedTxIds: Array.from(permanentDeleted).slice(-500),
+          deletedTxIds: Array.from(permanentDeleted),
         };
       };
       /* ═══ V94 — كشف تعارض الحفظ ═══
@@ -5490,7 +5513,7 @@ const getCycleRange = (card, cycleKey) => {
         const settledHanyMonths = Array.isArray(parsed.settledHanyMonths)
           ? parsed.settledHanyMonths : [];
         const deletedTxIds = Array.isArray(parsed.deletedTxIds)
-          ? parsed.deletedTxIds.slice(-500) : [];
+          ? parsed.deletedTxIds : [];
         const existingArchive = Array.isArray(parsed.deletedTxArchive)
           ? parsed.deletedTxArchive : [];
 
@@ -5539,7 +5562,7 @@ const getCycleRange = (card, cycleKey) => {
           cardInstallments,
           settledHanyMonths,
           deletedTxIds,
-          deletedTxArchive: pruneClearedSyncLog(migratedArchive, parsed.deletedTxArchiveClearedAt, "deletedAt").slice(-500),
+          deletedTxArchive: pruneClearedSyncLog(migratedArchive, parsed.deletedTxArchiveClearedAt, "deletedAt"),
           legacyArchiveMigrated: true,
           deletedDefaultIds,
           auditLog,
@@ -16641,6 +16664,14 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
         const { id, createdAt, updatedAt, __runningBalance, ...fields } = t;
         return canonJSON(fields);
       };
+      /* بصمة الحالة اللي المستخدم راجعها — بتتقارن بالسحابة قبل أي حذف فعلي. */
+      const duplicateRowFingerprint = (t) => canonJSON({
+        amount: safeNumber(t?.amount), date: t?.date || "", method: t?.method || "",
+        status: t?.status || "", description: t?.description || "", category: t?.category || "",
+        type: t?.type || "", subType: t?.subType || "",
+        smsRef: t?.smsRef || "", smsBank: t?.smsBank || "",
+        linkedCardId: t?.linkedCardId == null || t?.linkedCardId === "" ? null : String(t?.linkedCardId),
+      });
       const planDuplicateCleanup = (transactions, data) => {
         const groups = new Map();
         for (const t of transactions || []) {
@@ -16910,7 +16941,7 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
               saveHistory();
               const newArchive = (data.deletedTxArchive || []).filter((a) => a.id !== id);
               const newTx = (data.transactions || []).filter((t) => t.id !== id);
-              const newDeletedIds = Array.from(new Set([...(data.deletedTxIds || []), id])).slice(-500);
+              const newDeletedIds = Array.from(new Set([...(data.deletedTxIds || []), id]));
               dispatch({ type: "SET_DATA", payload: { ...data, transactions: newTx, deletedTxArchive: newArchive, deletedTxIds: newDeletedIds } });
               addNotification({ type: "success", title: "تم الحذف نهائياً" });
               dispatch({ type: "HIDE_CONFIRM" });
@@ -19725,9 +19756,9 @@ if (withFee && safeNumber(feeAmount) > 0) {
               deletedBy: requestedBy || "family",
               originalStatus: tx.status || "pending",
               reason: "موافقة على طلب مسح",
-            }].slice(-500);
+            }];
             const newTx = (state.data.transactions || []).filter((t) => t.id !== tx.id);
-            const newDeletedIds = Array.from(new Set([...(state.data.deletedTxIds || []), tx.id])).slice(-500);
+            const newDeletedIds = Array.from(new Set([...(state.data.deletedTxIds || []), tx.id]));
             const updatedRequests = (state.data.deleteRequests || []).map((r) =>
               r.id === requestId ? { ...r, status: "approved", approvedAt: Date.now() } : r,
             );
@@ -20074,7 +20105,9 @@ const handleToggleAutoReminders = useCallback((v) => {
                       : prevConflicts;
                   }
 
-                  transaction.set(docRef, { ...finalData, budgets: finalData.budgets || budgetsRef.current }, { merge: true });
+                  const writeData = { ...finalData, budgets: finalData.budgets || budgetsRef.current };
+                  writeData.deletedTxArchive = fitArchiveToDoc(writeData, writeData.deletedTxArchive);
+                  transaction.set(docRef, writeData, { merge: true });
                 });
                 if (saveConflicts.length) {
                   addNotification({
@@ -20234,8 +20267,8 @@ const handleToggleAutoReminders = useCallback((v) => {
                   migrated.deletedTxArchive = [
                     ...(migrated.deletedTxArchive || []),
                     ...softDeleted.map((t) => ({ ...t, deletedAt: new Date().toISOString(), deletedBy: t.deletedByName || t.deletedBy || "family", originalStatus: t.status || "pending", reason: t.deleteReason || "حذف من تطبيق العيلة" })),
-                  ].slice(-500);
-                  migrated.deletedTxIds = Array.from(new Set([...(migrated.deletedTxIds || []), ...ids])).slice(-500);
+                  ];
+                  migrated.deletedTxIds = Array.from(new Set([...(migrated.deletedTxIds || []), ...ids]));
                   migrated.transactions = migrated.transactions.filter((t) => !ids.has(t.id));
                   softDeletedFixed = true;
                 }
@@ -20906,8 +20939,8 @@ useEffect(() => {
                 };
               }).filter(Boolean);
 
-              const newArchive = [...(latestData.deletedTxArchive || []), ...tombstones].slice(-500);
-              const persistedDeleted = Array.from(new Set([...(latestData.deletedTxIds || []), ...expandedIds])).slice(-500);
+              const newArchive = [...(latestData.deletedTxArchive || []), ...tombstones];
+              const persistedDeleted = Array.from(new Set([...(latestData.deletedTxIds || []), ...expandedIds]));
               const newTx = latestTx.filter((t) => !idsSet.has(t.id));
               const newMaterialized = { ...(latestData.materializedRecurring || {}) };
               tombstones.forEach((t) => {
@@ -20945,9 +20978,9 @@ useEffect(() => {
             };
           }).filter(Boolean);
 
-          const newArchive = [...(latestData.deletedTxArchive || []), ...tombstones].slice(-500);
+          const newArchive = [...(latestData.deletedTxArchive || []), ...tombstones];
           const newTx = latestTx.filter((t) => !idsSet.has(t.id));
-          const persistedDeleted = Array.from(new Set([...(latestData.deletedTxIds || []), ...finalIds])).slice(-500);
+          const persistedDeleted = Array.from(new Set([...(latestData.deletedTxIds || []), ...finalIds]));
           const newMaterialized = { ...(latestData.materializedRecurring || {}) };
           tombstones.forEach((t) => {
             if (t.sourceRecurringId && t.year && t.month)
@@ -20968,11 +21001,27 @@ useEffect(() => {
           });
         }, [saveHistory, addNotification]);
 
-        const handleDuplicateCleanup = useCallback((review) => {
+        const handleDuplicateCleanup = useCallback(async (review) => {
           const latest = dataRef.current;
           const ids = getConfirmedDuplicateCleanupIds(review, currentTxRef.current, latest);
           if (!ids.length) {
             addNotification({ type: "error", title: "الحركات اتغيرت، راجع القائمة من جديد" });
+            return;
+          }
+          /* تأكيد أخير من الوثيقة نفسها: لو أي صف من اللي راجعها اتغيّر أو اتحذف على السحابة، الحذف يتوقف. */
+          try {
+            const snap = await db.collection(FIREBASE_DOC_PATH.collection).doc(FIREBASE_DOC_PATH.doc).get();
+            const remoteRows = new Map(((snap.exists ? snap.data()?.transactions : []) || []).map((t) => [t?.id, t]));
+            const unchanged = review.every((g) => [g.keep, ...g.remove].every((t) => {
+              const remoteRow = remoteRows.get(t.id);
+              return !!remoteRow && duplicateRowFingerprint(remoteRow) === duplicateRowFingerprint(t);
+            }));
+            if (!unchanged) {
+              addNotification({ type: "error", title: "الحركات اتغيرت على السحابة، راجع القائمة من جديد" });
+              return;
+            }
+          } catch (e) {
+            addNotification({ type: "error", title: "مش قادر أتأكد من السحابة، الحذف اتوقف" });
             return;
           }
           saveHistory();
@@ -20986,8 +21035,8 @@ useEffect(() => {
           });
           dispatch({ type: "SET_DATA", payload: {
             ...latest, transactions: current.filter((t) => !set.has(t.id)),
-            deletedTxIds: Array.from(new Set([...(latest.deletedTxIds || []), ...ids])).slice(-500),
-            deletedTxArchive: [...(latest.deletedTxArchive || []), ...archive].slice(-500),
+            deletedTxIds: Array.from(new Set([...(latest.deletedTxIds || []), ...ids])),
+            deletedTxArchive: [...(latest.deletedTxArchive || []), ...archive],
             auditLog: [audit, ...(latest.auditLog || [])].slice(0, 1000),
           } });
           addNotification({ type: "success", title: `تم حذف ${ids.length} حركة بعد المراجعة` });
