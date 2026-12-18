@@ -44,8 +44,10 @@ has('{isInstallmentDueTx(t) && (\n                                <>\n          
 
 /* ٣) تفاصيل الفئة + كشف الفئة المطبوع: مش بيعدّوها في «معلق» */
 const detail = src.slice(src.indexOf('const CategoryDetailModal = memo('), src.indexOf('const CategoriesView = memo('));
-ok(detail.includes('!isInstallmentDueTx(t)'), "category detail excludes plan installments");
+ok(detail.includes('categoryTxRows(transactions, category, selectedMonth, selectedYear)'), "category detail uses the shared category-row filter");
+const helperSrc = src.slice(src.indexOf('const categoryTxRows ='), src.indexOf('const categoryTxRows =') + 700);
+ok(helperSrc.includes('!isInstallmentDueTx(t)'), "the shared category-row filter excludes plan installments");
 const report = src.slice(src.indexOf('const generateCategoryReport ='), src.indexOf('const generateCategoryReport =') + 1400);
-ok(report.includes('!isInstallmentDueTx(t)'), "printed category report excludes plan installments");
+ok(report.includes('categoryTxRows(data.transactions, category, selectedMonth, selectedYear)'), "printed category report uses the same filter");
 
 console.log("\n" + n + " passed");
