@@ -3068,6 +3068,36 @@ function getSunTimes(date, lat, lng, fajrAngle, ishaAngle) {
       const INSTALLMENT_DUE_SOURCE = "installment-due";
       const isInstallmentDueTx = (t) => !!t && t.source === INSTALLMENT_DUE_SOURCE;
 
+      /* صف ملغي (void): اتشال من الحساب. كل محركات الأرصدة والمديونية ودفتر هاني بتستثنيه،
+         فماينفعش يفضل معدود في شاشة الحركات أو كشف الفئة أو ملخص الفئات (كان بيظهر مرتين:
+         نسخة ملغية + نسخة سليمة، والعدّاد بيجمع الاتنين). */
+      const isVoidedTx = (t) => !!t && (t.status === "void" || t.source === "void");
+
+      /* فلتر موحّد لشاشة الحركات وشاشة الفئات: صفوف الشهر من غير markers الترحيل ومن غير الملغي. */
+      const visibleMonthTx = (transactions, selectedMonth, selectedYear) =>
+        (transactions || []).filter(
+          (t) =>
+            t &&
+            t.month === selectedMonth &&
+            (t.year || 2026) === selectedYear &&
+            !isCarryoverMarker(t) &&
+            !isVoidedTx(t),
+        );
+
+      /* صفوف فئة واحدة في شهر: نفس المنطق لشاشة تفاصيل الفئة وكشف الفئة المطبوع (من غير الملغي ولا أقساط الخطط). */
+      const categoryTxRows = (transactions, category, selectedMonth, selectedYear) =>
+        (transactions || [])
+          .filter(
+            (t) =>
+              t &&
+              t.category === category &&
+              t.month === selectedMonth &&
+              (t.year || 2026) === selectedYear &&
+              !isInstallmentDueTx(t) &&
+              !isVoidedTx(t),
+          )
+          .sort(compareTransactions);
+
       /* صف قسط الخطة مش مطالبة مستقلة — هو جوه مديونية الكارت أصلاً.
          فمش بيتحسب في عدادات «معلق» ولا إجمالي معلقات الفئة، وبيظهر في سجل الحركات
          تحت فلتر «📅 تقسيط» بس، وبشارة توضّح إنه ضمن المديونية (أحمد 13/12). */
@@ -6893,15 +6923,7 @@ const getCycleRange = (card, cycleKey) => {
       /* ═══════════════ CATEGORY REPORT ═══════════════ */
       const generateCategoryReport = (data, category, selectedMonth, selectedYear, options = {}) => {
         const { includeWatermark = true } = options;
-        const categoryTx = (data.transactions || [])
-          .filter(
-            (t) =>
-              t.category === category &&
-              t.month === selectedMonth &&
-              (t.year || 2026) === selectedYear &&
-              !isInstallmentDueTx(t),
-          )
-          .sort(compareTransactions);
+        const categoryTx = categoryTxRows(data.transactions, category, selectedMonth, selectedYear);
 
         const totalPaid = categoryTx
           .filter((t) => t.status === "paid")
@@ -10460,12 +10482,7 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
         );
 
         const monthTx = useMemo(
-          () => transactions.filter(
-            (t) =>
-              t.month === selectedMonth &&
-              (t.year || 2026) === selectedYear &&
-              !isCarryoverMarker(t),
-          ),
+          () => visibleMonthTx(transactions, selectedMonth, selectedYear),
           [transactions, selectedMonth, selectedYear],
         );
 
@@ -11917,14 +11934,7 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
         const [searchTerm, setSearchTerm] = useState("");
 
         const categoryTx = useMemo(
-          () => transactions
-            .filter((t) =>
-              t.category === category &&
-              t.month === selectedMonth &&
-              (t.year || 2026) === selectedYear &&
-              !isInstallmentDueTx(t)
-            )
-            .sort(compareTransactions),
+          () => categoryTxRows(transactions, category, selectedMonth, selectedYear),
           [transactions, category, selectedMonth, selectedYear],
         );
 
@@ -12083,25 +12093,15 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
 
       const CategoriesView = memo(({ transactions, selectedMonth, selectedYear, catViewType, budgets, dispatch, onSelectYear, onSelectMonth }) => {
         const catTotals = useMemo(
-          () => transactions
-            .filter((t) =>
-              t.type === catViewType &&
-              t.month === selectedMonth &&
-              (t.year || 2026) === selectedYear &&
-              !isCarryoverMarker(t)
-            )
+          () => visibleMonthTx(transactions, selectedMonth, selectedYear)
+            .filter((t) => t.type === catViewType)
             .reduce((acc, t) => { acc[t.category] = (acc[t.category] || 0) + safeNumber(t.amount); return acc; }, {}),
           [transactions, catViewType, selectedMonth, selectedYear],
         );
 
         const catCounts = useMemo(
-          () => transactions
-            .filter((t) =>
-              t.type === catViewType &&
-              t.month === selectedMonth &&
-              (t.year || 2026) === selectedYear &&
-              !isCarryoverMarker(t)
-            )
+          () => visibleMonthTx(transactions, selectedMonth, selectedYear)
+            .filter((t) => t.type === catViewType)
             .reduce((acc, t) => { acc[t.category] = (acc[t.category] || 0) + 1; return acc; }, {}),
           [transactions, catViewType, selectedMonth, selectedYear],
         );
