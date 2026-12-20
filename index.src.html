@@ -1178,6 +1178,8 @@
       .lux-tx__title { font-weight: 700; font-size: 13px; color: #0A1628; letter-spacing: -0.01em; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 4px; line-height: 1.3; }
       .dark .lux-tx__title { color: #F8FAFC; }
       .lux-tx__sub { font-size: 10px; font-weight: 600; color: #94A3B8; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; line-height: 1.4; }
+      .lux-tx__ref { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 9.5px; font-weight: 700; letter-spacing: 0.02em; color: #64748B; background: rgba(100,116,139,0.10); border-radius: 6px; padding: 1px 5px; unicode-bidi: isolate; }
+      .dark .lux-tx__ref { color: #94A3B8; background: rgba(148,163,184,0.14); }
       .lux-tx__amount { font-weight: 900; font-size: 15px; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; flex-shrink: 0; }
       .lux-tx__amount--income { color: #10B981; }
       .lux-tx__amount--expense { color: #DC2626; }
@@ -10395,6 +10397,12 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
                               {member && <span>{member.name}</span>}
                               <span className="lux-card__meta-dot" />
                               <span>{getPaymentMethodShort(t.method)}</span>
+                              {txRef(t) && (
+                                <>
+                                  <span className="lux-card__meta-dot" />
+                                  <span className="lux-tx__ref" dir="ltr" title="مرجع الحركة (داخلي)">{txRef(t)}</span>
+                                </>
+                              )}
                               {isInstallmentDueTx(t) && (
                                 <>
                                   <span className="lux-card__meta-dot" />
@@ -10605,7 +10613,8 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
             arr = arr.filter(
               (t) =>
                 normalizeText(t.description).includes(term) ||
-                normalizeText(t.category).includes(term),
+                normalizeText(t.category).includes(term) ||
+                normalizeText(txRef(t)).includes(term),
             );
           }
           if (statusFilter === "paid") arr = arr.filter((t) => t.status === "paid");
@@ -19303,6 +19312,56 @@ const canSubmit = parsedAmount > 0 && selectedCard && (
         return { forceSave, state, lastSaveAt, lastError };
       };
 
+      /* ═══════════════ V94 — مرجع الحركة (زي مرجع البنك، بس داخلي) ═══════════════
+         المرجع مشتق من معرّف الحركة نفسه (t.id) اللي هو فريد وثابت عبر المزامنة والاستيراد والاسترجاع.
+         يعني مفيش أي كتابة على الدفتر ولا migration، ونفس المرجع بيظهر على كل الأجهزة وبعد أي تعديل.
+         ده مرجع داخلي للدفتر — مش مرجع البنك (SMS/IPN) وما بيتستخدمناش للحكم إن حركتين مكررين. */
+      const TX_REF_PREFIX = "TX-";
+      const TX_REF_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+      const txRefId = (t) => String((t && t.id) || "").trim();
+      const txRefBase32 = (n, len) => {
+        let v = n >>> 0;
+        let out = "";
+        for (let i = 0; i < len; i++) { out = TX_REF_ALPHABET[v % 32] + out; v = Math.floor(v / 32); }
+        return out;
+      };
+      const txRefHash = (value, seed) => {
+        const s = String(value || "");
+        let h = (0x811c9dc5 ^ (seed >>> 0)) >>> 0;
+        for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+        h ^= h >>> 16; h = Math.imul(h, 0x7feb352d) >>> 0;
+        h ^= h >>> 15; h = Math.imul(h, 0x846ca68b) >>> 0;
+        h ^= h >>> 16;
+        return h >>> 0;
+      };
+      const txRef = (t) => {
+        const id = txRefId(t);
+        if (!id) return "";
+        const a = txRefHash(id, 0);
+        const b = txRefHash(id, 0x9e3779b9);
+        return TX_REF_PREFIX + txRefBase32(a, 7) + txRefBase32(b, 5);
+      };
+      const copyTextToClipboard = async (text) => {
+        const value = String(text || "");
+        if (!value) return false;
+        try {
+          if (navigator.clipboard && navigator.clipboard.writeText) { await navigator.clipboard.writeText(value); return true; }
+        } catch (e) { /* fallback below */ }
+        try {
+          const ta = document.createElement("textarea");
+          ta.value = value;
+          ta.setAttribute("readonly", "");
+          ta.style.position = "fixed";
+          ta.style.top = "-1000px";
+          ta.style.opacity = "0";
+          document.body.appendChild(ta);
+          ta.select();
+          const ok = document.execCommand("copy");
+          document.body.removeChild(ta);
+          return ok;
+        } catch (e) { return false; }
+      };
+
       /* ═══════════════ DATA REDUCER (V90 FIXES) ═══════════════ */
       function dataReducer(state, action) {
         switch (action.type) {
@@ -22136,6 +22195,30 @@ useEffect(() => {
                         <X size={18} />
                       </button>
                     </div>
+
+                    {formMode === "edit" && txRef(formData) && (
+                      <div
+                        className="px-4 py-2 flex items-center justify-between gap-2 flex-shrink-0"
+                        style={{ borderBottom: "1px solid var(--border-subtle)", background: "rgba(100,116,139,0.06)" }}
+                      >
+                        <span className="text-[11px] font-bold leading-tight" style={{ color: "var(--text-muted)" }}>
+                          مرجع الحركة<br /><span className="font-normal opacity-70 text-[10px]">داخلي — مش مرجع البنك</span>
+                        </span>
+                        <button
+                          type="button"
+                          title="نسخ المرجع"
+                          onClick={async () => {
+                            const ok = await copyTextToClipboard(txRef(formData));
+                            addNotification({ type: ok ? "success" : "error", title: ok ? "تم نسخ المرجع" : "تعذّر النسخ", message: txRef(formData), duration: 2000 });
+                          }}
+                          className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg flex-shrink-0"
+                          style={{ background: "rgba(99,91,255,0.10)", color: "#635BFF", whiteSpace: "nowrap" }}
+                        >
+                          <span dir="ltr" className="font-mono text-[13px] font-black tracking-wide" style={{ whiteSpace: "nowrap" }}>{txRef(formData)}</span>
+                          <Copy size={13} />
+                        </button>
+                      </div>
+                    )}
 
                     <form data-form="main" onSubmit={handleSaveTransaction} className="form-scrollable flex-1" style={{ minHeight: 0 }}>
 <div className="p-3 space-y-3">
