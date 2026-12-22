@@ -7080,64 +7080,79 @@ const getCycleRange = (card, cycleKey) => {
         return `Daftari-${clean || "statement"}_${dateStr || getLocalISODate()}.${ext || "pdf"}`;
       };
 
-      /* تنسيق CSS الكشف جوّه الصفحة الحالية: بنضيف بادئة لكل selector عشان
-         ستايلات التقرير ماتأثرش على ستايلات التطبيق. */
-      const scopeReportCss = (css, rootSel) => String(css).replace(/([^{}]+)\{/g, (m, sel) => {
-        const raw = sel.trim();
-        if (!raw || raw.startsWith("@") || raw.startsWith("/*") || raw.startsWith("*")) return m;
-        const parts = raw.split(",").map((x) => x.trim()).filter(Boolean).map((x) =>
-          /^(html|body)$/i.test(x) ? rootSel : rootSel + " " + x.replace(/^(html|body)\s+/i, "")
-        );
-        return parts.join(", ") + "{";
-      });
-
-      /* الرسم بيحصل في الصفحة نفسها (مش في iframe) عشان خط Cairo المحمّل في
-         التطبيق يبقى متاح للرسم، والنص العربي بيطلع زي الشاشة بالظبط. */
+      /* الرسم بيحصل في iframe مستقل: مستند الكشف بياخد ستايلاته لوحده من غير ما
+         نلمس ستايلات التطبيق، والنص العربي بيتشكّل صح. النقطة المهمة: لازم
+         letter-spacing يبقى normal وقت الرسم، لأن html2canvas بيرسم الحروف
+         واحد واحد لو لقى تباعد حروف، وده بيكسر ترتيب العربي. */
+      const PDF_TEXT_CSS = "*{letter-spacing:normal !important;word-spacing:normal !important;font-kerning:normal !important;}" +
+        ".report-footer .footer-page{visibility:hidden !important;}";
       const renderHtmlToPdf = async (htmlContent, fileName) => {
         const [h2c, jspdfMod] = await Promise.all([import("html2canvas"), import("jspdf")]);
         const html2canvas = h2c.default || h2c;
         const jsPDF = jspdfMod.jsPDF || (jspdfMod.default && jspdfMod.default.jsPDF);
         if (!html2canvas || !jsPDF) throw new Error("pdf-libs-missing");
 
-        const parsed = new DOMParser().parseFromString(String(htmlContent), "text/html");
-        const reportCss = [...parsed.querySelectorAll("style")].map((el) => el.textContent || "").join("\n");
-
-        const stage = document.createElement("div");
-        stage.setAttribute("data-pdf-stage", "1");
-        stage.style.cssText = `position:fixed;left:-10000px;top:0;width:${A4_PX_W}px;background:#ffffff;z-index:-1;`;
-        const styleEl = document.createElement("style");
-        styleEl.textContent = scopeReportCss(reportCss, "[data-pdf-stage]");
-        document.head.appendChild(styleEl);
-        stage.innerHTML = parsed.body.innerHTML;
-        document.body.appendChild(stage);
+        const frame = document.createElement("iframe");
+        frame.setAttribute("data-pdf-frame", "1");
+        frame.style.cssText = `position:fixed;left:-10000px;top:0;width:${PDF_PRINTABLE_PX}px;height:${A4_PX_H}px;border:0;background:#ffffff;`;
+        document.body.appendChild(frame);
         try {
-          try {
-            await Promise.race([document.fonts.ready, new Promise((r) => setTimeout(r, 3000))]);
-          } catch (e) { /* fallback font */ }
-          await new Promise((r) => setTimeout(r, 400));
+          const doc = frame.contentDocument;
+          doc.open();
+          doc.write(String(htmlContent).replace(/@media\s+print\s*\{/g, "@media all {"));
+          doc.close();
 
-          const stageHeight = Math.max(stage.scrollHeight, A4_PX_H);
-          const canvas = await html2canvas(stage, {
+          const textFix = doc.createElement("style");
+          textFix.textContent = PDF_TEXT_CSS;
+          (doc.head || doc.documentElement).appendChild(textFix);
+
+          try {
+            await Promise.race([doc.fonts.ready, new Promise((r) => setTimeout(r, 3000))]);
+          } catch (e) { /* fallback font */ }
+          await new Promise((r) => setTimeout(r, 350));
+
+          const bodyEl = doc.body;
+          const bodyRect = bodyEl.getBoundingClientRect();
+          // آخر نقطة فيها محتوى فعلي — scrollHeight لوحده ساعات بيقص الفوتر
+          let contentBottom = 0;
+          bodyEl.querySelectorAll("*").forEach((el) => {
+            const r = el.getBoundingClientRect();
+            if (r.height || r.width) contentBottom = Math.max(contentBottom, r.bottom - bodyRect.top);
+          });
+          const pageBoxEl = bodyEl.querySelector(".report-footer .footer-page");
+          let pageBox = null;
+          if (pageBoxEl) {
+            const r = pageBoxEl.getBoundingClientRect();
+            pageBox = { top: r.top - bodyRect.top, left: r.left - bodyRect.left, height: r.height };
+          }
+          const pageW = Math.max(PDF_PRINTABLE_PX, bodyEl.scrollWidth || 0);
+          const pageH = Math.max(bodyEl.scrollHeight || 0, Math.ceil(contentBottom) + 16, A4_PX_H);
+          frame.style.width = pageW + "px";
+          frame.style.height = pageH + "px";
+          await new Promise((r) => setTimeout(r, 120));
+
+          const canvas = await html2canvas(bodyEl, {
             scale: 2, backgroundColor: "#ffffff", logging: false,
-            width: A4_PX_W, height: stageHeight, windowWidth: A4_PX_W, windowHeight: stageHeight,
+            width: pageW, height: pageH, windowWidth: pageW, windowHeight: pageH,
           });
 
           const pdf = new jsPDF({ unit: "mm", format: "a4", orientation: "portrait", compress: true });
-          const pageWmm = 210, pageHmm = 297;
+          const pageWmm = 190, pageHmm = 277;
           const pxPerMm = canvas.width / pageWmm;
           const pagePx = Math.floor(pageHmm * pxPerMm);
 
           // قطع الصفحات على حدود الصفوف بدل ما نقص سطر نص صفحتين
-          const stageTop = stage.getBoundingClientRect().top;
-          const cssToCanvas = canvas.width / A4_PX_W;
+          const bodyTop = bodyRect.top;
+          const cssToCanvas = canvas.width / pageW;
           const cuts = [];
-          stage.querySelectorAll("tr, .report-totals-box, .report-section-title, .report-kpi-grid, .report-hero-strip, .report-footer").forEach((el) => {
-            const top = el.getBoundingClientRect().top - stageTop;
+          bodyEl.querySelectorAll("tr, .report-totals-box, .report-section-title, .report-kpi-grid, .report-hero-strip, .report-footer").forEach((el) => {
+            const top = el.getBoundingClientRect().top - bodyTop;
             if (top > 0) cuts.push(Math.round(top * cssToCanvas));
           });
           cuts.sort((a, b) => a - b);
 
           let offset = 0, page = 0;
+          const sliceOffsets = [];
           while (offset < canvas.height - 2) {
             let next = Math.min(offset + pagePx, canvas.height);
             if (next < canvas.height) {
@@ -7154,16 +7169,33 @@ const getCycleRange = (card, cycleKey) => {
             ctx.fillRect(0, 0, slice.width, slice.height);
             ctx.drawImage(canvas, 0, offset, canvas.width, sliceH, 0, 0, canvas.width, sliceH);
             if (page > 0) pdf.addPage();
-            pdf.addImage(slice.toDataURL("image/jpeg", 0.9), "JPEG", 0, 0, pageWmm, sliceH / pxPerMm, undefined, "FAST");
+            pdf.addImage(slice.toDataURL("image/jpeg", 0.92), "JPEG", 10, 10, pageWmm, sliceH / pxPerMm, undefined, "FAST");
+            sliceOffsets.push(offset);
             offset = next;
             page += 1;
+          }
+          // رقم الصفحة الحقيقي: مستند الطباعة بيكتب «1 من 1» ثابت، فبنخفي النص
+          // الأصلي وبنسجّل الرقم الصح على كل صفحة.
+          if (pageBox && page > 0) {
+            const total = page;
+            const cssPerCanvas = canvas.width / pageW;
+            const pageCssH = canvas.height / cssPerCanvas;
+            for (let i = 0; i < total; i++) {
+              const topCss = (pageBox.top * cssPerCanvas) - sliceOffsets[i];
+              if (topCss < 0 || topCss > pageCssH) continue;
+              pdf.setPage(i + 1);
+              pdf.setFontSize(8);
+              pdf.setTextColor(100, 116, 139);
+              const xMm = 10 + (pageBox.left / pxPerMm);
+              const yMm = 10 + ((topCss + pageBox.height * 0.78) / pxPerMm);
+              pdf.text(`${i + 1} / ${total}`, xMm, yMm);
+            }
           }
           const name = /\.pdf$/i.test(String(fileName || "")) ? fileName : (fileName || asciiFileName("statement"));
           pdf.save(name);
           return { ok: true, pages: page, fileName: name };
         } finally {
-          try { stage.remove(); } catch (e) { /* ignore */ }
-          try { styleEl.remove(); } catch (e) { /* ignore */ }
+          try { frame.remove(); } catch (e) { /* ignore */ }
         }
       };
 
