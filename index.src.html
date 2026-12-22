@@ -6483,6 +6483,11 @@ const getCycleRange = (card, cycleKey) => {
       const advanceEnMethod = (m) => ADVANCE_EN_METHOD[m] || (m ? String(m) : "—");
       const advanceEnStatus = (t) => (t?.status === "paid" ? "Approved" : "Pending");
 
+      /* المطبوع من غير إيموجي: أنضف لو الكشف اتبعت لحد، وبيتفادى المربعات
+         الفاضية على أي جهاز ناقصه خط إيموجي. */
+      const EMOJI_RE = /[\u{1F000}-\u{1FAFF}\u{2190}-\u{21FF}\u{2300}-\u{27BF}\u{2B00}-\u{2BFF}\u{FE0F}\u{FE0E}\u{200D}\u{20E3}]/gu;
+      const stripEmoji = (txt) => String(txt == null ? "" : txt).replace(EMOJI_RE, "").replace(/[ \t]{2,}/g, " ");
+
       const generateAdvancesStatement = (data, beneficiary) => {
         const groups = computeAdvances(data);
         const st = groups.find((g) => g.name === beneficiary) || groups[0] || {
@@ -6562,7 +6567,7 @@ const getCycleRange = (card, cycleKey) => {
           ${buildReportFooter(`معاملات ${who} · Transactions statement — ${who}`)}
         `;
         return wrapReportHtml(
-          `<div style="position:relative"><div class="report-watermark">${escapeHtml(who)}</div>${content}</div>`,
+          `<div style="position:relative"><div class="report-watermark">${escapeHtml(who)}</div>${stripEmoji(content)}</div>`,
           title,
         );
       };
