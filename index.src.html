@@ -6128,7 +6128,10 @@ const getCycleRange = (card, cycleKey) => {
         const { autoPrint = true } = options;
         const printWindow = window.open("", "_blank", "width=900,height=1100");
         if (!printWindow) {
-          alert("⚠️ الرجاء السماح بالنوافذ المنبثقة لتفعيل الطباعة");
+          const saved = saveHtmlFile(htmlContent, `${title || "تقرير"}.html`);
+          alert(saved === "failed"
+            ? "⚠️ المتصفح منع نافذة الطباعة. اسمح بالنوافذ المنبثقة وجرّب تاني."
+            : "⚠️ المتصفح منع نافذة الطباعة — نزّلنا لك الملف بدل كده، افتحه واطبعه من هناك.");
           return null;
         }
         printWindow.document.write(htmlContent);
@@ -7032,46 +7035,135 @@ const getCycleRange = (card, cycleKey) => {
         );
       };
 
-      const downloadHtmlReport = (htmlContent, fileName) => {
-        const blob = new Blob([htmlContent], { type: "text/html;charset=utf-8" });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = fileName || `report_${Date.now()}.html`;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        setTimeout(() => URL.revokeObjectURL(url), 2000);
+      /* حفظ ملف HTML: تنزيل مباشر، ولو المتصفح رفض (زي سفاري على iOS) بنفتح الملف في تاب
+         عشان المستخدم يقدر يحفظه/يطبعه من شارك ← حفظ في الملفات. بيرجّع طريقة الحفظ. */
+      const saveHtmlFile = (htmlContent, fileName) => {
+        const name = fileName || `report_${getLocalISODate()}.html`;
+        try {
+          const blob = new Blob([htmlContent], { type: "text/html;charset=utf-8" });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = name;
+          a.rel = "noopener";
+          a.style.display = "none";
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          setTimeout(() => URL.revokeObjectURL(url), 4000);
+          return "download";
+        } catch (e) {
+          try {
+            const w = window.open("", "_blank");
+            if (w) { w.document.write(htmlContent); w.document.close(); return "window"; }
+          } catch (e2) { /* ignore */ }
+          return "failed";
+        }
       };
 
-      const shareReport = async (reportTitle, htmlContent, fileName) => {
+      const downloadHtmlReport = (htmlContent, fileName) => saveHtmlFile(htmlContent, fileName);
+
+      /* ═══ تصدير PDF حقيقي — بدون CDN وبدون نافذة طباعة ═══
+         html2canvas + jsPDF بيتحمّلوا وقت الطلب بس (dynamic import)، فحجم الباندل
+         الأساسي مايتأثرش. بنرسم نفس HTML الكشف في iframe بعرض الطباعة الحقيقي
+         (190mm) بقواعد @media print مفعّلة، فالنتيجة مطابقة لكشف الطباعة. */
+      const A4_PX_W = 794;        // 210mm @ 96dpi
+      const A4_PX_H = 1123;       // 297mm @ 96dpi
+      const PDF_PRINTABLE_PX = 718; // 190mm (بعد هوامش @page 10mm يمين/شمال)
+
+      /* اسم الملف: كروم بيرفض الأسماء العربية وقت التنزيل وبيسمّي الملف "download"،
+         فبنكتب الاسم بحروف لاتينية مقروءة + التاريخ. */
+      const AR_LAT = { "ا":"a","أ":"a","إ":"e","آ":"a","ب":"b","ت":"t","ث":"th","ج":"g","ح":"h","خ":"kh","د":"d","ذ":"dh","ر":"r","ز":"z","س":"s","ش":"sh","ص":"s","ض":"d","ط":"t","ظ":"z","ع":"a","غ":"gh","ف":"f","ق":"q","ك":"k","ل":"l","م":"m","ن":"n","ه":"h","و":"w","ي":"y","ى":"a","ة":"a","ء":"","ئ":"e","ؤ":"o","ﻻ":"la" };
+      const asciiFileName = (label, dateStr, ext) => {
+        const latin = String(label || "").split("").map((ch) => AR_LAT[ch] !== undefined ? AR_LAT[ch] : ch).join("");
+        const clean = latin.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-+|-+$/g, "").toLowerCase();
+        return `Daftari-${clean || "statement"}_${dateStr || getLocalISODate()}.${ext || "pdf"}`;
+      };
+
+      /* تنسيق CSS الكشف جوّه الصفحة الحالية: بنضيف بادئة لكل selector عشان
+         ستايلات التقرير ماتأثرش على ستايلات التطبيق. */
+      const scopeReportCss = (css, rootSel) => String(css).replace(/([^{}]+)\{/g, (m, sel) => {
+        const raw = sel.trim();
+        if (!raw || raw.startsWith("@") || raw.startsWith("/*") || raw.startsWith("*")) return m;
+        const parts = raw.split(",").map((x) => x.trim()).filter(Boolean).map((x) =>
+          /^(html|body)$/i.test(x) ? rootSel : rootSel + " " + x.replace(/^(html|body)\s+/i, "")
+        );
+        return parts.join(", ") + "{";
+      });
+
+      /* الرسم بيحصل في الصفحة نفسها (مش في iframe) عشان خط Cairo المحمّل في
+         التطبيق يبقى متاح للرسم، والنص العربي بيطلع زي الشاشة بالظبط. */
+      const renderHtmlToPdf = async (htmlContent, fileName) => {
+        const [h2c, jspdfMod] = await Promise.all([import("html2canvas"), import("jspdf")]);
+        const html2canvas = h2c.default || h2c;
+        const jsPDF = jspdfMod.jsPDF || (jspdfMod.default && jspdfMod.default.jsPDF);
+        if (!html2canvas || !jsPDF) throw new Error("pdf-libs-missing");
+
+        const parsed = new DOMParser().parseFromString(String(htmlContent), "text/html");
+        const reportCss = [...parsed.querySelectorAll("style")].map((el) => el.textContent || "").join("\n");
+
+        const stage = document.createElement("div");
+        stage.setAttribute("data-pdf-stage", "1");
+        stage.style.cssText = `position:fixed;left:-10000px;top:0;width:${A4_PX_W}px;background:#ffffff;z-index:-1;`;
+        const styleEl = document.createElement("style");
+        styleEl.textContent = scopeReportCss(reportCss, "[data-pdf-stage]");
+        document.head.appendChild(styleEl);
+        stage.innerHTML = parsed.body.innerHTML;
+        document.body.appendChild(stage);
         try {
-          if (navigator.canShare && navigator.share) {
-            const blob = new Blob([htmlContent], { type: "text/html;charset=utf-8" });
-            const file = new File([blob], fileName || "report.html", { type: "text/html" });
-            if (navigator.canShare({ files: [file] })) {
-              await navigator.share({
-                title: reportTitle,
-                text: `📊 ${reportTitle}\n\nتم إنشاء التقرير من دفترِي · Daftari V90`,
-                files: [file],
-              });
-              return { ok: true, method: "file" };
+          try {
+            await Promise.race([document.fonts.ready, new Promise((r) => setTimeout(r, 3000))]);
+          } catch (e) { /* fallback font */ }
+          await new Promise((r) => setTimeout(r, 400));
+
+          const stageHeight = Math.max(stage.scrollHeight, A4_PX_H);
+          const canvas = await html2canvas(stage, {
+            scale: 2, backgroundColor: "#ffffff", logging: false,
+            width: A4_PX_W, height: stageHeight, windowWidth: A4_PX_W, windowHeight: stageHeight,
+          });
+
+          const pdf = new jsPDF({ unit: "mm", format: "a4", orientation: "portrait", compress: true });
+          const pageWmm = 210, pageHmm = 297;
+          const pxPerMm = canvas.width / pageWmm;
+          const pagePx = Math.floor(pageHmm * pxPerMm);
+
+          // قطع الصفحات على حدود الصفوف بدل ما نقص سطر نص صفحتين
+          const stageTop = stage.getBoundingClientRect().top;
+          const cssToCanvas = canvas.width / A4_PX_W;
+          const cuts = [];
+          stage.querySelectorAll("tr, .report-totals-box, .report-section-title, .report-kpi-grid, .report-hero-strip, .report-footer").forEach((el) => {
+            const top = el.getBoundingClientRect().top - stageTop;
+            if (top > 0) cuts.push(Math.round(top * cssToCanvas));
+          });
+          cuts.sort((a, b) => a - b);
+
+          let offset = 0, page = 0;
+          while (offset < canvas.height - 2) {
+            let next = Math.min(offset + pagePx, canvas.height);
+            if (next < canvas.height) {
+              const limit = offset + Math.floor(pagePx * 0.55);
+              const clean = cuts.filter((c) => c > limit && c <= next).pop();
+              if (clean) next = clean;
             }
+            const sliceH = next - offset;
+            const slice = document.createElement("canvas");
+            slice.width = canvas.width;
+            slice.height = sliceH;
+            const ctx = slice.getContext("2d");
+            ctx.fillStyle = "#ffffff";
+            ctx.fillRect(0, 0, slice.width, slice.height);
+            ctx.drawImage(canvas, 0, offset, canvas.width, sliceH, 0, 0, canvas.width, sliceH);
+            if (page > 0) pdf.addPage();
+            pdf.addImage(slice.toDataURL("image/jpeg", 0.9), "JPEG", 0, 0, pageWmm, sliceH / pxPerMm, undefined, "FAST");
+            offset = next;
+            page += 1;
           }
-          if (navigator.share) {
-            await navigator.share({
-              title: reportTitle,
-              text: `📊 ${reportTitle}\n\nتم إنشاء التقرير من دفترِي · Daftari V90`,
-            });
-            return { ok: true, method: "text" };
-          }
-          downloadHtmlReport(htmlContent, fileName);
-          return { ok: true, method: "download" };
-        } catch (e) {
-          if (e.name === "AbortError") return { ok: false, method: "cancelled" };
-          console.error("Share failed:", e);
-          downloadHtmlReport(htmlContent, fileName);
-          return { ok: true, method: "download-fallback" };
+          const name = /\.pdf$/i.test(String(fileName || "")) ? fileName : (fileName || asciiFileName("statement"));
+          pdf.save(name);
+          return { ok: true, pages: page, fileName: name };
+        } finally {
+          try { stage.remove(); } catch (e) { /* ignore */ }
+          try { styleEl.remove(); } catch (e) { /* ignore */ }
         }
       };
 
@@ -11609,6 +11701,7 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
         const [tab, setTab] = useState("inst");
         const [advSel, setAdvSel] = useState("");
         const [settleOpen, setSettleOpen] = useState(false);
+        const [pdfBusy, setPdfBusy] = useState(false);
         const [settleAmount, setSettleAmount] = useState("");
         const [settleName, setSettleName] = useState("");
         const [settleMethod, setSettleMethod] = useState("cib_savings");
@@ -11764,6 +11857,26 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
                   </div>
                   <div className="flex items-center gap-1.5 flex-shrink-0">
                     <button onClick={printStatement} className="rounded-full px-3 py-1.5 text-[10px] font-black" style={{ background: "var(--bg-muted)", color: "var(--text-secondary)" }}>🖨️ كشف</button>
+                    <button
+                      onClick={async () => {
+                        if (!selected) return;
+                        setPdfBusy(true);
+                        addNotification({ type: "info", title: "جاري تجهيز PDF…", duration: 2000 });
+                        try {
+                          const res = await renderHtmlToPdf(generateAdvancesStatement(data, selected.name), asciiFileName(`transactions ${selected.name}`, getLocalISODate()));
+                          addNotification({ type: "success", title: "✅ تم تنزيل الكشف", message: `${res.fileName} · ${res.pages} صفحة`, duration: 4000 });
+                        } catch (e) {
+                          console.error("Statement PDF failed:", e);
+                          saveHtmlFile(generateAdvancesStatement(data, selected.name), asciiFileName(`transactions ${selected.name}`, getLocalISODate(), "html"));
+                          addNotification({ type: "warning", title: "تعذّر تجهيز PDF", message: "نزّلنا الكشف كملف HTML بدلًا منه", duration: 5000 });
+                        } finally {
+                          setPdfBusy(false);
+                        }
+                      }}
+                      disabled={pdfBusy}
+                      className="rounded-full px-3 py-1.5 text-[10px] font-black"
+                      style={{ background: "var(--bg-muted)", color: "var(--text-secondary)", opacity: pdfBusy ? 0.6 : 1 }}
+                    >{pdfBusy ? "⏳" : "⬇️"} PDF</button>
                     <button onClick={openSettle} className="rounded-full px-3 py-1.5 text-[10px] font-black text-white" style={{ background: "var(--accent)" }}>تسجيل سداد</button>
                   </div>
                 </div>
@@ -16831,11 +16944,18 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
           openPrintWindow(previewContent, previewTitle, { autoPrint: true });
           addNotification({ type: "success", title: "جاري فتح نافذة الطباعة...", duration: 3000 });
         };
-        const handleDownload = () => {
+        const handleDownload = async () => {
           if (!previewContent) return;
-          const fileName = `${previewTitle.replace(/[^\w\u0600-\u06FF\s-]/g, "_")}_${getLocalISODate()}.html`;
-          downloadHtmlReport(previewContent, fileName);
-          addNotification({ type: "success", title: "✅ تم التنزيل", message: "يمكنك فتح الملف وطباعته كـ PDF" });
+          const baseName = asciiFileName(previewTitle, getLocalISODate());
+          addNotification({ type: "info", title: "جاري تجهيز PDF…", duration: 2000 });
+          try {
+            const res = await renderHtmlToPdf(previewContent, baseName);
+            addNotification({ type: "success", title: "✅ تم تنزيل PDF", message: `${res.fileName} · ${res.pages} صفحة`, duration: 4000 });
+          } catch (e) {
+            console.error("PDF export failed:", e);
+            downloadHtmlReport(previewContent, `${baseName}.html`);
+            addNotification({ type: "warning", title: "تعذّر تجهيز PDF", message: "نزّلنا الكشف كملف HTML بدلًا منه", duration: 5000 });
+          }
         };
         const handleShare = async () => {
           if (!previewContent) return;
