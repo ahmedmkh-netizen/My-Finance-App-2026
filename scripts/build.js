@@ -43,10 +43,15 @@ fs.rmSync(tmpDir, { recursive: true, force: true });
 fs.mkdirSync(tmpDir, { recursive: true });
 const entry = path.join(tmpDir, "app.js");
 fs.writeFileSync(entry, appJs);
+// splitting: the PDF exporter (html2canvas + jsPDF) is a dynamic import, so those
+// ~550 KB land in a lazily-loaded chunk instead of the startup bundle.
 esbuild.buildSync({
   entryPoints: [entry],
-  outfile: bundlePath,
+  outdir: root,
+  entryNames: "app.bundle",
+  chunkNames: "app.chunk-[hash]",
   bundle: true,
+  splitting: true,
   format: "esm",
   target: ["es2020"],
   minify: true,
