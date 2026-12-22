@@ -6487,14 +6487,26 @@ const getCycleRange = (card, cycleKey) => {
           totalSettlements: 0, pendingTotal: 0, expectedTotal: 0, expectedCount: 0, balance: 0, lastDate: "",
         };
         const who = st.name;
-        const title = `كشف سلفة شخصية — ${who} · Personal Advance`;
+        const title = `معاملات ${who}`;
+        /* الكشف المطبوع مايعرضش كلمة «سلف» خالص — لا في العنوان ولا في سطر، حتى لو
+           الوصف المحفوظ على الحركة نفسها فيه الكلمة. السجلات نفسها ماتتغيرش. */
+        const statementWord = (txt) => String(txt == null ? "" : txt)
+          // القوس اللي جواه كلمة السلف بيتشال بالكامل: «... (سلفة)» → «...»
+          .replace(/\(\s*سلفة?(\s*شخصية(\s*للغير)?)?\s*\)/g, "")
+          .replace(/سلفة\s*شخصية\s*للغير|سلفة\s*شخصية|سلفة|سلف/g, `معاملات ${who}`)
+          .replace(/Personal\s+Advances?/gi, "Transactions")
+          .replace(/\bAdvances?\b/g, "Transactions")
+          .replace(/\(\s*\)/g, "")
+          .replace(/\s{2,}/g, " ")
+          .replace(/\s+([،,])/g, "$1")
+          .trim();
         const rowHtml = st.rows.map((r) => {
           const t = r.tx;
           const merchant = advanceMerchant(t);
           const simpleAr = String(t.simpleAr || "").trim();
           const simpleEn = String(t.simpleEn || "").trim();
-          const arDesc = r.isExpected ? `دخل متوقع — ${who}` : r.isSettle ? `سداد سلفة — ${who}` : (simpleAr || `مشتريات: ${merchant}`);
-          const enDesc = r.isExpected ? `Expected income — ${who}` : r.isSettle ? `Advance repayment — ${who}` : (simpleEn || `Purchase: ${merchant}`);
+          const arDesc = statementWord(r.isExpected ? `دخل متوقع — ${who}` : r.isSettle ? `سداد — ${who}` : (simpleAr || `مشتريات: ${merchant}`));
+          const enDesc = statementWord(r.isExpected ? `Expected income — ${who}` : r.isSettle ? `Repayment — ${who}` : (simpleEn || `Purchase: ${merchant}`));
           return `
           <tr>
             <td class="col-date">${escapeHtml(t.date || "")}<div class="desc-sub">${escapeHtml(formatArabicDate(t.date))}${t.time ? " · " + escapeHtml(formatTxTimeHM(t.time) || t.time) : ""}</div>${txRef(t) ? `<div class="desc-sub" dir="ltr" style="text-align:right;font-family:ui-monospace,Menlo,monospace;font-size:9px;color:#64748B">${escapeHtml(txRef(t))}</div>` : ""}</td>
@@ -6512,7 +6524,7 @@ const getCycleRange = (card, cycleKey) => {
         }).join("");
 
         const content = `
-          ${buildReportHeader(title, { badge: `سلفة شخصية · Advance` })}
+          ${buildReportHeader(title, { badge: `معاملات · Transactions` })}
           <div class="report-hero-strip">
             <div class="hero-cell opening"><div class="hero-label">📊 الرصيد المستحق · Balance due</div><div class="hero-value">${fmt(st.balance)} ج.م</div></div>
             <div class="hero-cell purchases"><div class="hero-label">🛒 إجمالي المشتريات · Purchases</div><div class="hero-value">${fmt(st.totalPurchases)} ج.م</div></div>
@@ -6544,7 +6556,7 @@ const getCycleRange = (card, cycleKey) => {
             <div class="report-totals-row"><span class="total-label">⏳ منها معلّق · Of which pending</span><span class="total-value" style="color:#D97706"><span dir="ltr">${fmt(st.pendingTotal)}</span> ج.م</span></div>
             <div class="report-totals-row final"><span class="total-label">📊 الرصيد المستحق · Balance due</span><span class="total-value"><span dir="ltr">${fmt(st.balance)}</span> ج.م</span></div>
           </div>
-          ${buildReportFooter(`كشف سلفة شخصية — ${who} · Personal advance statement — ${who}`)}
+          ${buildReportFooter(`معاملات ${who} · Transactions statement — ${who}`)}
         `;
         return wrapReportHtml(
           `<div style="position:relative"><div class="report-watermark">${escapeHtml(who)}</div>${content}</div>`,
@@ -11658,7 +11670,7 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
         };
         const printStatement = () => {
           if (!selected) return;
-          openPrintWindow(generateAdvancesStatement(data, selected.name), `كشف سلفة — ${selected.name}`, { autoPrint: true });
+          openPrintWindow(generateAdvancesStatement(data, selected.name), `معاملات ${selected.name}`, { autoPrint: true });
         };
 
         return (
