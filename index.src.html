@@ -1491,6 +1491,7 @@
       /* سلف شخصية للغير — سلفة استثنائية لشخص: كل حركة عليها اسم المستفيد، والسداد بيرجّع الرصيد */
       const ADVANCE_CATEGORY = "سلف شخصية للغير";
       const ADVANCE_SETTLE_CATEGORY = "سداد سلفة";
+      const FOR_OTHERS_CATEGORY = "مشتريات للغير";
       const ADVANCE_UNNAMED = "غير محدد";
 
       const CATALOG = [
@@ -1604,7 +1605,16 @@
       const isAdvanceSettleCategory = (cat) => normalizeCategory(cat) === ADVANCE_SETTLE_CATEGORY;
       const isAdvanceSettleTx = (t) =>
         !!t && (isAdvanceSettleCategory(t.category) || (t.type === "income" && t.subType === "advance-settle"));
-      const isAdvanceTx = (t) => !!t && (isAdvanceCategory(t.category) || isAdvanceSettleCategory(t.category));
+      /* «مشتريات للغير» بتتحسب على المستفيد زي «سلف شخصية للغير» بالظبط — بشرط وجود اسم
+         مستفيد، لأن الصف من غير اسم مش ممكن يتحسب على حد. الصفوف القديمة من غير اسم
+         مابتتغيرش وبتفضل مصروف عادي. */
+      const isForOthersPurchaseTx = (t) =>
+        !!t && normalizeCategory(t.category) === FOR_OTHERS_CATEGORY && String(t.beneficiaryName || "").trim().length >= 2;
+      const isAdvanceTx = (t) =>
+        !!t && (isAdvanceCategory(t.category) || isAdvanceSettleCategory(t.category) || isForOthersPurchaseTx(t));
+      /* الدخل في التقارير: السدادات مش إيراد — بتقلل اللي على المستفيد بس. */
+      const countsAsReportIncome = (t) =>
+        !!t && t.type === "income" && t.status === "paid" && !isAdvanceSettleTx(t);
       /* دخل متوقع لسلفة الغير: يظهر منفصل عن المستحق، ويقلل الرصيد بعد الاعتماد فقط. */
       const isExpectedReceivableTx = (t) => !!t && t.type === "income" && t.expectedReceivable === true;
       const isAdvanceGroupTx = (t) => isAdvanceTx(t) || isExpectedReceivableTx(t);
@@ -3681,6 +3691,7 @@ function getSunTimes(date, lat, lng, fajrAngle, ishaAngle) {
         HANY_REFUND: "hanyRefund",
         TRANSFER_OUT: "transferOut", TRANSFER_IN: "transferIn",
         RECONCILIATION: "reconciliation", CARRYOVER_MARKER: "carryoverMarker",
+        ADVANCE_SETTLE: "advanceSettle",
         VOID: "void",
       };
 
@@ -3760,6 +3771,7 @@ function getSunTimes(date, lat, lng, fajrAngle, ishaAngle) {
           desc.includes("قرض التمويل") || desc.includes("شقة العبور") ||
           desc.includes("تمويل عقاري") || desc.includes("قرض عقاري")
         ) return FLOW.LOAN_INSTALLMENT;
+        if (t.type === "income" && isAdvanceSettleTx(t)) return FLOW.ADVANCE_SETTLE;
         if (t.type === "income") return FLOW.INCOME;
         if (t.type === "expense") {
           if (CREDIT_CARD_METHOD_IDS.includes(t.method)) return FLOW.CARD_SPENDING;
@@ -3779,7 +3791,7 @@ function getSunTimes(date, lat, lng, fajrAngle, ishaAngle) {
         const emptyBucket = () => ({
           income: 0, cashExpense: 0, cardSpending: 0, cardPayment: 0,
           loanInstallment: 0, hanyPurchase: 0, hanySettle: 0, hanyRefund: 0,
-          transferOut: 0, transferIn: 0, reconciliation: 0,
+          transferOut: 0, transferIn: 0, reconciliation: 0, advanceSettle: 0,
         });
 
         const acc = { paid: emptyBucket(), pending: emptyBucket() };
@@ -3801,6 +3813,7 @@ function getSunTimes(date, lat, lng, fajrAngle, ishaAngle) {
             [FLOW.TRANSFER_OUT]: "transferOut",
             [FLOW.TRANSFER_IN]: "transferIn",
             [FLOW.RECONCILIATION]: "reconciliation",
+            [FLOW.ADVANCE_SETTLE]: "advanceSettle",
           };
           const key = keyMap[kind];
           if (key) bucket[key] += amt;
@@ -3821,6 +3834,7 @@ function getSunTimes(date, lat, lng, fajrAngle, ishaAngle) {
           paidTransferOut: p.transferOut,
           paidTransferIn: p.transferIn,
           paidReconciliation: p.reconciliation,
+          paidAdvanceSettle: p.advanceSettle,
           pendingIncome: q.income,
           pendingCashExpense: q.cashExpense,
           pendingCardSpending: q.cardSpending,
@@ -3832,6 +3846,7 @@ function getSunTimes(date, lat, lng, fajrAngle, ishaAngle) {
           pendingTransferOut: q.transferOut,
           pendingTransferIn: q.transferIn,
           pendingReconciliation: q.reconciliation,
+          pendingAdvanceSettle: q.advanceSettle,
           paidExpense:
             p.cashExpense + p.cardSpending + p.cardPayment +
             p.loanInstallment + p.hanySettle + p.hanyPurchase,
@@ -6582,7 +6597,7 @@ const getCycleRange = (card, cycleKey) => {
           .sort(compareTransactions);
 
         const totalIncome = allTxs
-          .filter((t) => t.type === "income" && t.status === "paid")
+          .filter((t) => countsAsReportIncome(t))
           .reduce((s, t) => s + safeNumber(t.amount), 0);
         const totalExpense = allTxs
           .filter((t) => t.type === "expense" && t.status === "paid")
@@ -15739,7 +15754,7 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
         txs.forEach((t) => {
           if (t.status !== "pending" || !accts[t.method]) return;
           const f = classifyFlow(t, txs);
-          if (f !== FLOW.INCOME && f !== FLOW.LOAN_INSTALLMENT && f !== FLOW.TRANSFER_IN && f !== FLOW.TRANSFER_OUT) return;
+          if (f !== FLOW.INCOME && f !== FLOW.LOAN_INSTALLMENT && f !== FLOW.TRANSFER_IN && f !== FLOW.TRANSFER_OUT && f !== FLOW.ADVANCE_SETTLE) return;
           const d = parseISODate(t.date); if (!d) return;
           const when = d < today ? todayStr : t.date;
           if (parseISODate(when) > horizonEnd) return;
