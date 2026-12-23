@@ -8,8 +8,8 @@ const def = (name) => {
   const end = rest.search(/^      (const |let |\/\*)/m);
   return src.slice(m.index, m.index + 11 + (end < 0 ? rest.length : end));
 };
-const names = ["ADVANCE_CATEGORY", "ADVANCE_SETTLE_CATEGORY", "ADVANCE_UNNAMED",
-  "isAdvanceCategory", "isAdvanceSettleCategory", "isAdvanceSettleTx", "isAdvanceTx",
+const names = ["ADVANCE_CATEGORY", "ADVANCE_SETTLE_CATEGORY", "FOR_OTHERS_CATEGORY", "ADVANCE_UNNAMED",
+  "isAdvanceCategory", "isAdvanceSettleCategory", "isAdvanceSettleTx", "isForOthersPurchaseTx", "isAdvanceTx",
   "isExpectedReceivableTx", "isAdvanceGroupTx", "advanceName", "safeNumber", "roundMoney", "isCarryoverMarker"];
 const body = "const normalizeCategory = (c) => c;\n" + names.map(def).join("\n");
 const computeAdvances = new Function(body + "\n" + def("computeAdvances") + "\nreturn computeAdvances;")();

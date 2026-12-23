@@ -4,7 +4,7 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const src=fs.readFileSync(path.join(__dirname,'../../index.src.html'),'utf8');
 const slice=(a,b)=>src.slice(src.indexOf(a),src.indexOf(b,src.indexOf(a)+a.length));
-const defs=[...src.matchAll(/^\s*const ADVANCE_(?:CATEGORY|SETTLE_CATEGORY|UNNAMED) = .*;$/gm)].map(x=>x[0]).join('\n');
+const defs=[...src.matchAll(/^\s*const (?:ADVANCE_(?:CATEGORY|SETTLE_CATEGORY|UNNAMED)|FOR_OTHERS_CATEGORY) = .*;$/gm)].map(x=>x[0]).join('\n');
 const advance = new Function(`const normalizeCategory=x=>x,safeNumber=x=>Number(x)||0,roundMoney=x=>Math.round(x*100)/100,isCarryoverMarker=()=>false; ${defs}\n${slice('const isAdvanceCategory =','const isBankFee =')}\n${slice('const computeAdvances =','const advanceMerchant =')}\nreturn computeAdvances;`)();
 const who='مستفيد تجريبي';
 const loan={id:'advance',type:'expense',category:'سلف شخصية للغير',date:'2026-12-16',amount:3000,status:'paid',beneficiaryName:who};
