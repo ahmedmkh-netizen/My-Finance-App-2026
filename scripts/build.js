@@ -57,6 +57,25 @@ esbuild.buildSync({
 });
 fs.rmSync(tmpDir, { recursive: true, force: true });
 
+/* ── 2b. PDF libs (jsPDF + html2canvas) as a separate lazy file ───────────
+   The statement PDF/share feature needs ~500KB of libraries that only matter
+   when the user taps «مشاركة». Keeping them out of app.bundle.js means the app
+   still loads as fast as before; index.src.html pulls pdf-libs.js on demand
+   (window.DaftariPdf) the first time a statement is shared. */
+const pdfEntry = path.join(root, "scripts", "pdf-libs.entry.js");
+esbuild.buildSync({
+  entryPoints: [pdfEntry],
+  outfile: path.join(root, "pdf-libs.js"),
+  bundle: true,
+  format: "iife",
+  globalName: "DaftariPdf",
+  target: ["es2020"],
+  minify: true,
+  legalComments: "none",
+  define: { "process.env.NODE_ENV": '"production"' },
+  logLevel: "warning",
+});
+
 /* ── 3. Tailwind at build time ─────────────────────────────────────────── */
 const twBin = path.join(root, "node_modules", "tailwindcss", "lib", "cli.js");
 execFileSync(

@@ -7224,6 +7224,158 @@ const getCycleRange = (card, cycleKey) => {
         }
       };
 
+      /* ═══════════════ PDF + SHARE (واتساب) ═══════════════
+         نفس HTML الكشف اللي بيتبعت للطابعة بيتحوّل PDF بنفس الشكل والأرقام،
+         وبعدين بيتبعت لشيت المشاركة الأصلية في الموبايل (navigator.share).
+         المكتبات بتتحمّل عند الحاجة بس (pdf-libs.js) عشان البندل الأساسي ما يتقلش. */
+      const loadPdfLibs = () => {
+        if (window.DaftariPdf) return Promise.resolve(window.DaftariPdf);
+        if (window.__pdfLibsPromise) return window.__pdfLibsPromise;
+        window.__pdfLibsPromise = new Promise((resolve, reject) => {
+          const s = document.createElement("script");
+          s.src = "./pdf-libs.js";
+          s.async = true;
+          s.onload = () => (window.DaftariPdf ? resolve(window.DaftariPdf) : reject(new Error("pdf libs missing")));
+          s.onerror = () => {
+            window.__pdfLibsPromise = null;
+            reject(new Error("تعذر تحميل محرك PDF"));
+          };
+          document.head.appendChild(s);
+        });
+        return window.__pdfLibsPromise;
+      };
+
+      const sanitizeFileName = (name, fallback = "كشف") => {
+        const clean = String(name || "")
+          .replace(/[\\/:*?"<>|\n\r\t]+/g, "-")
+          .replace(/\s+/g, "-")
+          .replace(/^[-\s]+|[-\s]+$/g, "")
+          .slice(0, 80);
+        return clean || fallback;
+      };
+
+      const A4 = { widthMm: 210, heightMm: 297, marginMm: 10, renderWidthPx: 794 };
+
+      const buildStatementPdf = async (htmlContent, fileName = "كشف.pdf") => {
+        const libs = await loadPdfLibs();
+        const { jsPDF, html2canvas } = libs;
+        const frame = document.createElement("iframe");
+        frame.setAttribute("aria-hidden", "true");
+        frame.setAttribute("tabindex", "-1");
+        frame.style.cssText = "position:fixed;left:-10000px;top:0;width:" + A4.renderWidthPx + "px;height:1123px;border:0;opacity:0;pointer-events:none;";
+        document.body.appendChild(frame);
+        try {
+          await new Promise((resolve, reject) => {
+            frame.onload = () => resolve();
+            frame.onerror = () => reject(new Error("تعذر تجهيز الكشف"));
+            frame.srcdoc = htmlContent;
+          });
+          const doc = frame.contentDocument;
+          const override = doc.createElement("style");
+          override.textContent =
+            "body{background:#fff !important;padding:0 !important;}" +
+            ".report-page{box-shadow:none !important;padding:0 !important;min-height:auto !important;max-width:100% !important;margin:0 !important;}";
+          doc.head.appendChild(override);
+          try {
+            if (doc.fonts && doc.fonts.ready) await doc.fonts.ready;
+          } catch (e) {}
+          await new Promise((r) => setTimeout(r, 80));
+          const target = doc.querySelector(".report-page") || doc.body;
+          const canvas = await html2canvas(target, {
+            backgroundColor: "#ffffff",
+            scale: 2,
+            useCORS: true,
+            logging: false,
+            windowWidth: A4.renderWidthPx,
+          });
+          const contentWidthMm = A4.widthMm - 2 * A4.marginMm;
+          const contentHeightMm = A4.heightMm - 2 * A4.marginMm;
+          const pxPerMm = canvas.width / contentWidthMm;
+          const pageHeightPx = Math.floor(contentHeightMm * pxPerMm);
+          /* نقط قطع نظيفة: نهاية كل صف/بلوك — عشان ما نقطعش سطر نصه */
+          const bounds = target.getBoundingClientRect();
+          const scaleX = canvas.width / (bounds.width || A4.renderWidthPx);
+          const breaks = [];
+          doc.querySelectorAll("tr, .report-section, .report-kpi-grid, .report-header, .report-title-bar, .report-totals-box, .report-footer").forEach((el) => {
+            const r = el.getBoundingClientRect();
+            const y = Math.round((r.bottom - bounds.top) * scaleX);
+            if (y > 0 && y <= canvas.height) breaks.push(y);
+          });
+          breaks.sort((a, b) => a - b);
+          const slices = [];
+          let y = 0;
+          while (y < canvas.height) {
+            let end = Math.min(y + pageHeightPx, canvas.height);
+            if (end < canvas.height) {
+              const candidates = breaks.filter((b) => b > y + pageHeightPx * 0.4 && b <= end);
+              if (candidates.length) end = candidates[candidates.length - 1];
+            }
+            slices.push([y, end]);
+            y = end;
+          }
+          const pdf = new jsPDF({ unit: "mm", format: "a4", orientation: "portrait", compress: true });
+          slices.forEach(([top, bottom], i) => {
+            if (i > 0) pdf.addPage();
+            const h = Math.max(1, bottom - top);
+            const slice = document.createElement("canvas");
+            slice.width = canvas.width;
+            slice.height = h;
+            const ctx = slice.getContext("2d");
+            ctx.fillStyle = "#ffffff";
+            ctx.fillRect(0, 0, slice.width, h);
+            ctx.drawImage(canvas, 0, top, canvas.width, h, 0, 0, canvas.width, h);
+            pdf.addImage(slice.toDataURL("image/jpeg", 0.92), "JPEG", A4.marginMm, A4.marginMm, contentWidthMm, (h / canvas.width) * contentWidthMm);
+          });
+          return { blob: pdf.output("blob"), fileName, pages: slices.length };
+        } finally {
+          frame.remove();
+        }
+      };
+
+      const downloadBlob = (blob, fileName) => {
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = fileName;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setTimeout(() => URL.revokeObjectURL(url), 5000);
+      };
+
+      /* بيبني PDF من نفس HTML الكشف ويبعته لشيت المشاركة (واتساب/تلجرام/…)،
+         ولو المتصفح ما بيدعمش مشاركة الملفات بينزّل الملف ويقول له جاهز للإرسال. */
+      const shareStatementPdf = async (htmlContent, options = {}) => {
+        const { title = "كشف حساب", fileName = "كشف.pdf", notify = null } = options;
+        const safeName = sanitizeFileName(fileName).endsWith(".pdf") ? sanitizeFileName(fileName) : sanitizeFileName(fileName) + ".pdf";
+        try {
+          const { blob } = await buildStatementPdf(htmlContent, safeName);
+          const file = new File([blob], safeName, { type: "application/pdf" });
+          if (navigator.canShare && navigator.canShare({ files: [file] })) {
+            await navigator.share({ files: [file], title });
+            return { ok: true, method: "share", fileName: safeName };
+          }
+          downloadBlob(blob, safeName);
+          if (notify) notify({ type: "success", title: "✅ الكشف جاهز", message: `${safeName} اتنزّل على جهازك — جاهز تبعته على واتساب`, duration: 7000 });
+          return { ok: true, method: "download", fileName: safeName };
+        } catch (e) {
+          if (e && e.name === "AbortError") return { ok: false, method: "cancelled", fileName: safeName };
+          if (e && (e.name === "NotAllowedError" || e.name === "NotSupportedError")) {
+            try {
+              const { blob } = await buildStatementPdf(htmlContent, safeName);
+              downloadBlob(blob, safeName);
+              if (notify) notify({ type: "success", title: "✅ الكشف جاهز", message: `${safeName} اتنزّل على جهازك — جاهز تبعته على واتساب`, duration: 7000 });
+              return { ok: true, method: "download-fallback", fileName: safeName };
+            } catch (e2) {
+              console.error("share fallback failed:", e2);
+            }
+          }
+          console.error("share statement failed:", e);
+          if (notify) notify({ type: "error", title: "تعذر تجهيز الكشف", message: "جرّب الطباعة أو أعد المحاولة", duration: 6000 });
+          return { ok: false, method: "error", fileName: safeName };
+        }
+      };
+
       /* ═══════════════ SMS PARSER ═══════════════ */
       const parseBankSms = (rawText) => {
         const text = String(rawText || "").trim();
@@ -11755,7 +11907,8 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
       });
 
       /* ═══ شيت تفاصيل قسط منتج — يفتح من سطر «أقساط» ═══ */
-      const InstallmentDetailSheet = memo(({ data, recurringId, onClose }) => {
+      const InstallmentDetailSheet = memo(({ data, recurringId, onClose, addNotification }) => {
+        const [sharing, setSharing] = useState(false);
         const s = recurringId ? buildInstallmentSchedule(data, recurringId) : null;
         if (!s) return null;
         const totalCount = s.prepayments.length + s.schedule.length;
@@ -11790,11 +11943,31 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
                 <span className="text-[11px] font-black" style={{ color: "var(--accent-dark)" }}>القسط القادم</span>
                 <span className="text-[11px] font-black money tabular" style={{ color: "var(--accent-dark)" }}>{s.nextRow ? s.nextRow.dateISO : "—"}</span>
               </div>
-              <button
-                onClick={() => openPrintWindow(generateInstallmentStatement(data, recurringId), `أقساط ${s.who}`, { autoPrint: true })}
-                className="w-full py-2.5 rounded-xl text-sm font-black text-white"
-                style={{ background: "var(--accent)" }}
-              >🖨️ طباعة كشف الأقساط</button>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  onClick={() => openPrintWindow(generateInstallmentStatement(data, recurringId), `أقساط ${s.who}`, { autoPrint: true })}
+                  className="py-2.5 rounded-xl text-sm font-black text-white"
+                  style={{ background: "var(--accent)" }}
+                >🖨️ طباعة</button>
+                <button
+                  onClick={async () => {
+                    if (sharing) return;
+                    setSharing(true);
+                    try {
+                      await shareStatementPdf(generateInstallmentStatement(data, recurringId), {
+                        title: `أقساط ${s.who}`,
+                        fileName: `كشف-${String(s.who).replace(/^قسط\s+/, "")}.pdf`,
+                        notify: addNotification,
+                      });
+                    } finally {
+                      setSharing(false);
+                    }
+                  }}
+                  disabled={sharing}
+                  className="py-2.5 rounded-xl text-sm font-black"
+                  style={{ background: "var(--success-soft)", color: "var(--success)", opacity: sharing ? 0.7 : 1 }}
+                >{sharing ? "⏳ جارٍ التجهيز…" : "📤 مشاركة"}</button>
+              </div>
               <div>
                 <p className="text-[11px] font-black mb-1" style={{ color: "var(--text-secondary)" }}>الجدول ({totalCount} قسط)</p>
                 <div className="max-h-[46vh] overflow-y-auto">
@@ -11830,6 +12003,7 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
         const [editTx, setEditTx] = useState(null);
         const [editAr, setEditAr] = useState("");
         const [editEn, setEditEn] = useState("");
+        const [sharingStatement, setSharingStatement] = useState(false);
         const list = useMemo(() => computeReceivables(data, endOfToday()), [data]);
         const groups = useMemo(() => computeAdvances(data), [data]);
         const instTotal = list.reduce((s, r) => s + r.amount, 0);
@@ -11885,6 +12059,19 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
         const printStatement = () => {
           if (!selected) return;
           openPrintWindow(generateAdvancesStatement(data, selected.name), `معاملات ${selected.name}`, { autoPrint: true });
+        };
+        const shareStatement = async () => {
+          if (!selected || sharingStatement) return;
+          setSharingStatement(true);
+          try {
+            await shareStatementPdf(generateAdvancesStatement(data, selected.name), {
+              title: `معاملات ${selected.name}`,
+              fileName: `كشف-${selected.name}.pdf`,
+              notify: addNotification,
+            });
+          } finally {
+            setSharingStatement(false);
+          }
         };
 
         const recvBody = (
@@ -11983,6 +12170,7 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
                   </div>
                   <div className="flex items-center gap-1.5 flex-shrink-0">
                     <button onClick={printStatement} className="rounded-full px-3 py-1.5 text-[10px] font-black" style={{ background: "var(--bg-muted)", color: "var(--text-secondary)" }}>🖨️ كشف</button>
+                    <button onClick={shareStatement} disabled={sharingStatement} className="rounded-full px-3 py-1.5 text-[10px] font-black" style={{ background: "var(--success-soft)", color: "var(--success)", opacity: sharingStatement ? 0.7 : 1 }}>{sharingStatement ? "⏳" : "📤 مشاركة"}</button>
                     <button onClick={openSettle} className="rounded-full px-3 py-1.5 text-[10px] font-black text-white" style={{ background: "var(--accent)" }}>تسجيل سداد</button>
                   </div>
                 </div>
@@ -12065,7 +12253,7 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
               </div>
               {recvBody}
             </BottomSheet>
-            <InstallmentDetailSheet data={data} recurringId={instSel} onClose={() => setInstSel(null)} />
+            <InstallmentDetailSheet data={data} recurringId={instSel} onClose={() => setInstSel(null)} addNotification={addNotification} />
           </div>
         );
       });
