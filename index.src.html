@@ -3545,6 +3545,20 @@ function getSunTimes(date, lat, lng, fajrAngle, ishaAngle) {
         const nowD = asOfDate instanceof Date ? asOfDate : endOfToday();
         const upper = afterDate instanceof Date ? afterDate : nowD;
         const rec = {};
+        /* الأقساط المتحصّلة: أي صف مولّد من الحركة المتكررة ومسجّل مدفوع مايتعدّش ضمن الباقي،
+           حتى لو استُلم قبل معاده بشهر أو أكتر (العدّ كان بالتاريخ فقط فيفوت القسط المدفوع مقدماً) */
+        const collectedKeys = new Set();
+        (data?.transactions || []).forEach((t) => {
+          if (!t || !t.sourceRecurringId) return;
+          if (String(t.status || "").toLowerCase() !== "paid") return;
+          const ty = safeNumber(t.year);
+          const tm = String(t.month || "");
+          if (ty && tm) {
+            collectedKeys.add(`${t.sourceRecurringId}|${ty}|${tm}`);
+            collectedKeys.add(`rec-${t.sourceRecurringId}-${ty}-${tm}`);
+          }
+          collectedKeys.add(String(t.id));
+        });
         (data?.recurringItems || []).forEach((r) => {
           if (!r || r.active === false || r.type !== "income" || !/قسط/.test(r.title || "") || !r.endMonth) return;
           const [ey, em] = String(r.endMonth).split("-").map(Number);
@@ -3554,6 +3568,11 @@ function getSunTimes(date, lat, lng, fajrAngle, ishaAngle) {
           if (Number.isInteger(sy) && sy > 0 && Number.isInteger(sm) && sm >= 1 && sm <= 12 &&
               (sy > y || (sy === y && sm > m))) { y = sy; m = sm; }
           while (y < ey || (y === ey && m <= em)) {
+            const loopMonth = ALL_MONTHS[m - 1];
+            if (collectedKeys.has(`${r.id}|${y}|${loopMonth}`) || collectedKeys.has(`rec-${r.id}-${y}-${loopMonth}`)) {
+              m += 1; if (m > 12) { m = 1; y += 1; }
+              continue;
+            }
             const lastDay = new Date(y, m, 0).getDate();
             const when = new Date(y, m - 1, Math.min(safeNumber(r.day, 1) || 1, lastDay), 12);
             if (when > upper) { count += 1; last = `${y}-${String(m).padStart(2, "0")}`; }
