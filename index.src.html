@@ -6617,6 +6617,10 @@ const getCycleRange = (card, cycleKey) => {
           }
           collected.add(String(t.id));
         });
+        /* دفعات مستلمة ومربوطة بالخطة لكن شهرها برّه الجدول (زي مقدم قبل أول قسط) */
+        const linkedPaid = (data?.transactions || []).filter(
+          (t) => t && t.sourceRecurringId === recurringId && String(t.status || "").toLowerCase() === "paid",
+        );
         const nowD = endOfToday();
         const todayISO = getLocalISODate(nowD);
         const [ey, em] = String(item?.endMonth || "").split("-").map(Number);
@@ -6635,18 +6639,34 @@ const getCycleRange = (card, cycleKey) => {
             m += 1; if (m > 12) { m = 1; y += 1; }
           }
         }
-        const total = roundMoney(monthly * schedule.length);
+        const scheduleKeys = new Set(schedule.map((x) => `${x.y}|${x.monthName}`));
+        const prepayments = linkedPaid
+          .filter((t) => !scheduleKeys.has(`${t.year}|${t.month}`))
+          .sort((a, b) => String(a.date || "").localeCompare(String(b.date || "")));
         const paidRows = schedule.filter((x) => x.isPaid);
         const openRows = schedule.filter((x) => !x.isPaid);
-        const paidAmount = roundMoney(monthly * paidRows.length);
+        const prepaidAmount = roundMoney(prepayments.reduce((s2, t) => s2 + safeNumber(t.amount), 0));
+        const paidAmount = roundMoney(prepaidAmount + monthly * paidRows.length);
         const openAmount = roundMoney(monthly * openRows.length);
+        const total = roundMoney(paidAmount + openAmount);
+        const paidCount = prepayments.length + paidRows.length;
         const nextRow = openRows[0] || null;
-        const bodyRows = schedule.map((x, i) => `
+        const prepayHtml = prepayments.map((t, i) => `
+          <tr>
+            <td class="col-date">${escapeHtml(t.date || "")}<div class="desc-sub">${escapeHtml(formatArabicDate(t.date))}</div></td>
+            <td class="col-desc">
+              <div class="desc-main">القسط ${i + 1} من ${prepayments.length + schedule.length} — ${escapeHtml(who)}<div class="desc-sub">دفعة مقدمة قبل أول قسط</div></div>
+              <div class="desc-sub mono" dir="ltr" style="text-align:right">Installment ${i + 1} of ${prepayments.length + schedule.length} — ${escapeHtml(who)} (advance payment)</div>
+            </td>
+            <td style="text-align:center;font-weight:800;color:#059669">مدفوع<div class="desc-sub mono" dir="ltr">Paid</div></td>
+            <td class="col-amount credit" dir="ltr">${fmt(safeNumber(t.amount))}</td>
+          </tr>`).join("");
+        const bodyRows = prepayHtml + schedule.map((x, i) => `
           <tr>
             <td class="col-date">${escapeHtml(x.dateISO)}<div class="desc-sub">${escapeHtml(formatArabicDate(x.dateISO))}</div></td>
             <td class="col-desc">
-              <div class="desc-main">القسط ${i + 1} من ${schedule.length} — ${escapeHtml(who)}</div>
-              <div class="desc-sub mono" dir="ltr" style="text-align:right">Installment ${i + 1} of ${schedule.length} — ${escapeHtml(who)}</div>
+              <div class="desc-main">القسط ${prepayments.length + i + 1} من ${prepayments.length + schedule.length} — ${escapeHtml(who)}</div>
+              <div class="desc-sub mono" dir="ltr" style="text-align:right">Installment ${prepayments.length + i + 1} of ${prepayments.length + schedule.length} — ${escapeHtml(who)}</div>
             </td>
             <td style="text-align:center;font-weight:800;color:${x.isPaid ? "#059669" : x.isDue ? "#D97706" : "#475569"}">${x.isPaid ? "مدفوع" : x.isDue ? "مستحق" : "قادم"}<div class="desc-sub mono" dir="ltr">${x.isPaid ? "Paid" : x.isDue ? "Due" : "Upcoming"}</div></td>
             <td class="col-amount ${x.isPaid ? "credit" : "debit"}" dir="ltr">${fmt(monthly)}</td>
@@ -6659,12 +6679,12 @@ const getCycleRange = (card, cycleKey) => {
             <div class="hero-cell purchases"><div class="hero-label">⏳ الباقي · Remaining</div><div class="hero-value">${fmt(openAmount)} ج.م</div></div>
           </div>
           <div class="report-kpi-grid">
-            <div class="report-kpi accent"><div class="kpi-label">عدد الأقساط · Installments</div><div class="kpi-value">${schedule.length}</div></div>
-            <div class="report-kpi success"><div class="kpi-label">مدفوع · Paid</div><div class="kpi-value">${paidRows.length}</div></div>
+            <div class="report-kpi accent"><div class="kpi-label">عدد الأقساط · Installments</div><div class="kpi-value">${prepayments.length + schedule.length}</div></div>
+            <div class="report-kpi success"><div class="kpi-label">مدفوع · Paid</div><div class="kpi-value">${paidCount}</div></div>
             <div class="report-kpi warning"><div class="kpi-label">باقي · Remaining</div><div class="kpi-value">${openRows.length}</div></div>
             <div class="report-kpi info"><div class="kpi-label">القسط الشهري · Monthly</div><div class="kpi-value" style="font-size:11px">${fmt(monthly)} ج.م</div></div>
           </div>
-          <div class="report-section-title"><span>📄 جدول الأقساط · Installment schedule</span><span class="section-sub">${schedule.length} قسط · installments${nextRow ? " · القسط القادم " + escapeHtml(nextRow.dateISO) : ""}</span></div>
+          <div class="report-section-title"><span>📄 جدول الأقساط · Installment schedule</span><span class="section-sub">${prepayments.length + schedule.length} قسط · installments${nextRow ? " · القسط القادم " + escapeHtml(nextRow.dateISO) : ""}</span></div>
           <table class="report-table">
             <thead><tr>
               <th style="width:110px">الاستحقاق<div class="desc-sub" style="color:#CBD5E1">Due date</div></th>
