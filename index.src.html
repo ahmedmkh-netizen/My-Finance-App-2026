@@ -6598,6 +6598,95 @@ const getCycleRange = (card, cycleKey) => {
         );
       };
 
+      /* ═══════════════ كشف أقساط منتج واحد ═══════════════
+         «كشف معاملات <المستفيد>» بيغطي السلف بس. الخطة المتكررة (أقساط منتج على كارت)
+         ملهاش كشف مطبوع، فبنبني واحد من نفس الحركة المتكررة: كل شهر بحالته
+         (مدفوع / مستحق / قادم) + الإجمالي والمدفوع والباقي. */
+      const generateInstallmentStatement = (data, recurringId) => {
+        const item = (data?.recurringItems || []).find((x) => x && x.id === recurringId) || null;
+        const monthly = safeNumber(item?.amount);
+        const who = String(item?.title || "").replace(/\s*\(.*\)\s*$/, "").trim();
+        const title = `كشف أقساط — ${who}`;
+        const collected = new Set();
+        (data?.transactions || []).forEach((t) => {
+          if (!t || t.sourceRecurringId !== recurringId) return;
+          if (String(t.status || "").toLowerCase() !== "paid") return;
+          if (t.year && t.month) {
+            collected.add(`${t.year}|${t.month}`);
+            collected.add(`rec-${recurringId}-${t.year}-${t.month}`);
+          }
+          collected.add(String(t.id));
+        });
+        const nowD = endOfToday();
+        const todayISO = getLocalISODate(nowD);
+        const [ey, em] = String(item?.endMonth || "").split("-").map(Number);
+        const [sy, sm] = String(item?.startMonth || "").split("-").map(Number);
+        const schedule = [];
+        if (Number.isInteger(ey) && Number.isInteger(em) && em >= 1 && em <= 12) {
+          let y = Number.isInteger(sy) && sy > 0 ? sy : nowD.getFullYear();
+          let m = Number.isInteger(sm) && sm >= 1 && sm <= 12 ? sm : nowD.getMonth() + 1;
+          while (y < ey || (y === ey && m <= em)) {
+            const monthName = ALL_MONTHS[m - 1];
+            const lastDay = new Date(y, m, 0).getDate();
+            const day = Math.min(safeNumber(item?.day, 1) || 1, lastDay);
+            const dateISO = `${y}-${String(m).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+            const isPaid = collected.has(`${y}|${monthName}`) || collected.has(`rec-${recurringId}-${y}-${monthName}`);
+            schedule.push({ y, m, monthName, dateISO, isPaid, isDue: !isPaid && dateISO <= todayISO });
+            m += 1; if (m > 12) { m = 1; y += 1; }
+          }
+        }
+        const total = roundMoney(monthly * schedule.length);
+        const paidRows = schedule.filter((x) => x.isPaid);
+        const openRows = schedule.filter((x) => !x.isPaid);
+        const paidAmount = roundMoney(monthly * paidRows.length);
+        const openAmount = roundMoney(monthly * openRows.length);
+        const nextRow = openRows[0] || null;
+        const bodyRows = schedule.map((x, i) => `
+          <tr>
+            <td class="col-date">${escapeHtml(x.dateISO)}<div class="desc-sub">${escapeHtml(formatArabicDate(x.dateISO))}</div></td>
+            <td class="col-desc">
+              <div class="desc-main">القسط ${i + 1} من ${schedule.length} — ${escapeHtml(who)}</div>
+              <div class="desc-sub mono" dir="ltr" style="text-align:right">Installment ${i + 1} of ${schedule.length} — ${escapeHtml(who)}</div>
+            </td>
+            <td style="text-align:center;font-weight:800;color:${x.isPaid ? "#059669" : x.isDue ? "#D97706" : "#475569"}">${x.isPaid ? "مدفوع" : x.isDue ? "مستحق" : "قادم"}<div class="desc-sub mono" dir="ltr">${x.isPaid ? "Paid" : x.isDue ? "Due" : "Upcoming"}</div></td>
+            <td class="col-amount ${x.isPaid ? "credit" : "debit"}" dir="ltr">${fmt(monthly)}</td>
+          </tr>`).join("");
+        const content = `
+          ${buildReportHeader(title, { badge: `أقساط · Installments` })}
+          <div class="report-hero-strip">
+            <div class="hero-cell opening"><div class="hero-label">📊 إجمالي الأقساط · Total</div><div class="hero-value">${fmt(total)} ج.م</div></div>
+            <div class="hero-cell settlements"><div class="hero-label">✅ المدفوع · Paid</div><div class="hero-value">${fmt(paidAmount)} ج.م</div></div>
+            <div class="hero-cell purchases"><div class="hero-label">⏳ الباقي · Remaining</div><div class="hero-value">${fmt(openAmount)} ج.م</div></div>
+          </div>
+          <div class="report-kpi-grid">
+            <div class="report-kpi accent"><div class="kpi-label">عدد الأقساط · Installments</div><div class="kpi-value">${schedule.length}</div></div>
+            <div class="report-kpi success"><div class="kpi-label">مدفوع · Paid</div><div class="kpi-value">${paidRows.length}</div></div>
+            <div class="report-kpi warning"><div class="kpi-label">باقي · Remaining</div><div class="kpi-value">${openRows.length}</div></div>
+            <div class="report-kpi info"><div class="kpi-label">القسط الشهري · Monthly</div><div class="kpi-value" style="font-size:11px">${fmt(monthly)} ج.م</div></div>
+          </div>
+          <div class="report-section-title"><span>📄 جدول الأقساط · Installment schedule</span><span class="section-sub">${schedule.length} قسط · installments${nextRow ? " · القسط القادم " + escapeHtml(nextRow.dateISO) : ""}</span></div>
+          <table class="report-table">
+            <thead><tr>
+              <th style="width:110px">الاستحقاق<div class="desc-sub" style="color:#CBD5E1">Due date</div></th>
+              <th>البيان<div class="desc-sub" style="color:#CBD5E1">Description</div></th>
+              <th style="width:90px;text-align:center">الحالة<div class="desc-sub" style="color:#CBD5E1">Status</div></th>
+              <th style="width:90px">المبلغ<div class="desc-sub" style="color:#CBD5E1">Amount</div></th>
+            </tr></thead>
+            <tbody>${bodyRows}</tbody>
+          </table>
+          <div class="report-totals-box">
+            <div class="report-totals-row"><span class="total-label">📊 إجمالي الأقساط · Total installments</span><span class="total-value"><span dir="ltr">${fmt(total)}</span> ج.م</span></div>
+            <div class="report-totals-row"><span class="total-label">✅ المدفوع · Paid</span><span class="total-value credit"><span dir="ltr">${fmt(paidAmount)}</span> ج.م</span></div>
+            <div class="report-totals-row final"><span class="total-label">⏳ الباقي · Remaining</span><span class="total-value"><span dir="ltr">${fmt(openAmount)}</span> ج.م</span></div>
+          </div>
+          ${buildReportFooter(`كشف أقساط ${who} · Installments statement — ${who}`)}
+        `;
+        return wrapReportHtml(
+          `<div style="position:relative"><div class="report-watermark">${escapeHtml(who)}</div>${content}</div>`,
+          title,
+        );
+      };
+
       /* ═══════════════ TRANSACTIONS REPORT ═══════════════ */
       const generateTransactionsReport = (data, options = {}) => {
         const {
@@ -11739,7 +11828,15 @@ if (e.key >= "0" && e.key <= "9") handleDigit(e.key);
                   <p className="text-[11px] font-bold truncate">{r.name}</p>
                   <p className="text-[10px]" style={{ color: "var(--text-muted)" }}>باقي {r.count} قسط × {fmt(r.monthly)} • آخر قسط {r.last}</p>
                 </div>
-                <span className="text-xs font-black money tabular text-emerald-600">{fmt(r.amount)}</span>
+                <div className="flex items-center gap-1.5 flex-shrink-0">
+                  <button
+                    onClick={() => openPrintWindow(generateInstallmentStatement(data, r.id), `أقساط ${r.name}`, { autoPrint: true })}
+                    title="كشف الأقساط"
+                    className="rounded-lg px-2 py-1 text-[10px] font-black"
+                    style={{ background: "var(--bg-muted)", color: "var(--text-secondary)" }}
+                  >🖨️</button>
+                  <span className="text-xs font-black money tabular text-emerald-600">{fmt(r.amount)}</span>
+                </div>
               </div>
             ))}
 
