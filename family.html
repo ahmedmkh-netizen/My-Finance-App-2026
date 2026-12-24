@@ -3997,6 +3997,7 @@ function buildFeedItem(t,compact){
   var hanyBadge=(t.method==='hany_tab'||t.hanyEffect==='purchase')?'<span class="hany-tx-badge">🛒 هاني</span>':'';
   var statusBadge=(String(t.status||'').toLowerCase()==='paid')?'<span class="st-badge paid">✓ معتمدة</span>':'<span class="st-badge pend">⏳ بانتظار الاعتماد</span>';
   var catBadge = t.subCategory ? '<span class="feed-cat-chip">' + esc(t.subCategory) + '</span>' : '';
+  var dupBadge = t.duplicateConfirmed ? '<span class="hany-tx-badge" title="اتأكد إن الشراء حصل مرتين">🔁 تأكيد تكرار</span>' : '';
   var pendingBadge='';
   if(hasPending&&pendingReq){
     var reqTime=new Date(pendingReq.requestedAt).toLocaleDateString('ar-EG',{day:'numeric',month:'short'});
@@ -4016,7 +4017,7 @@ function buildFeedItem(t,compact){
   /* سطر واحد للمعلومات: الشارات + التصنيف + اسم المسجّل والوقت. العملية بدون مسجّل (اتسجلت من دفتري) تظهر باسم أحمد (التطبيق الرئيسي) — عرض فقط */
   var who=u?u.name:(t.createdByName||'أحمد (التطبيق الرئيسي)');
   var metaTxt='<span class="feed-meta-txt">'+esc(who)+' · '+displayTime+'</span>';
-  var badgeRow='<div class="feed-badges">'+adminBadge+hanyBadge+statusBadge+editedBadge+pendingBadge+catBadge+metaTxt+'</div>';
+  var badgeRow='<div class="feed-badges">'+adminBadge+hanyBadge+dupBadge+statusBadge+editedBadge+pendingBadge+catBadge+metaTxt+'</div>';
   if(compact){
     var isPaid=String(t.status||'').toLowerCase()==='paid';
     var stTxt=isPaid?'<span class="fc-st paid">✓</span>':'<span class="fc-st pend">⏳</span>';
@@ -4584,6 +4585,97 @@ function adminResetCatalog(){
 /* ═══════════════════════════════════════════════════════════════
    SAVE TRANSACTION — v9.0: Undo + version + closed month + cleanup
    ═══════════════════════════════════════════════════════════════ */
+
+/* ═══ V96 — تأكيد الشراء المكرر ═══
+   لو الصنف نفسه اتسجل في نفس اليوم بنفس السعر، نسأل قبل الحفظ:
+   «الشراء حصل مرتين؟» — لو أكّد يتسجل، ولو رفض ميتسجلش.
+   المقارنة على (اليوم + الصنف + السعر) لعناصر محل هاني بس. */
+var dupConfirmArmed = false;
+var dupConfirmedOf = null;   /* id العملية الأصلية لما المستخدم يأكّد إن الشراء حصل مرتين */
+
+function hanyItemName(t){
+  var d = String((t && t.description) || '');
+  var cut = d.split(' — ')[0];
+  return cut.trim();
+}
+
+function isHanyPurchaseTx(t){
+  if(!t) return false;
+  if(t.hanyEffect === 'purchase') return true;
+  if(t.method === 'hany_tab') return true;
+  return t.category === CATEGORY_NAME || t.category === 'مشتريات محل هاني' || t.category === 'مشتريات بقالة هاني';
+}
+
+function findSameDayDuplicate(itemName, amount, dateISO){
+  if(!itemName || !amount || !dateISO) return null;
+  var target = String(itemName).trim();
+  var found = null;
+  (cachedTx || []).some(function(t){
+    if(!isHanyPurchaseTx(t)) return false;
+    if(t._isoDate !== dateISO) return false;
+    if(Math.abs(Number(t.amount) - Number(amount)) > 0.005) return false;
+    if(hanyItemName(t) !== target) return false;
+    found = t;
+    return true;
+  });
+  return found;
+}
+
+function closeDupConfirm(){
+  var el = document.getElementById('dupConfirm');
+  if(el) el.remove();
+}
+
+function openDupConfirm(dup, itemName, amount){
+  closeDupConfirm();
+  var when = '';
+  try{
+    if(dup.createdAt){
+      var d = new Date(dup.createdAt);
+      when = d.toLocaleTimeString('ar-EG',{hour:'2-digit',minute:'2-digit'});
+    }
+  }catch(e){}
+  var who = dup.createdByName ? String(dup.createdByName) : '';
+  var sub = [];
+  if(when) sub.push('الساعة ' + when);
+  if(who) sub.push('بواسطة ' + who);
+  var bg = document.createElement('div');
+  bg.className = 'modal-bg';
+  bg.id = 'dupConfirm';
+  bg.innerHTML =
+    '<div class="modal">' +
+      '<div class="modal-icon">' +
+        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="21" r="1"/><circle cx="20" cy="21" r="1"/><path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"/></svg>' +
+      '</div>' +
+      '<h3>الشراء حصل مرتين؟</h3>' +
+      '<p><b>' + esc(itemName) + '</b> بـ <b>' + fmt(amount) + ' ج.م</b> متسجل النهاردة خلاص' +
+        (sub.length ? ' (' + esc(sub.join(' · ')) + ')' : '') + '.\n' +
+        'لو اشتريته مرتين فعلًا، أكّد وهيتسجل مرة تانية.</p>' +
+      '<div class="modal-acts">' +
+        '<button class="modal-btn cancel" id="dupNo">لأ، متسجلش</button>' +
+        '<button class="modal-btn ok" id="dupYes">أيوه، مرتين</button>' +
+      '</div>' +
+    '</div>';
+  document.body.appendChild(bg);
+  var yes = document.getElementById('dupYes');
+  var no = document.getElementById('dupNo');
+  if(yes) yes.addEventListener('click', function(e){
+    e.preventDefault();
+    closeDupConfirm();
+    dupConfirmArmed = true;
+    dupConfirmedOf = dup && dup.id ? String(dup.id) : null;
+    try{ saveTx(); }catch(err){ console.error('dup confirm save failed:', err); dupConfirmArmed = false; dupConfirmedOf = null; }
+  });
+  if(no) no.addEventListener('click', function(e){
+    e.preventDefault();
+    closeDupConfirm();
+    dupConfirmArmed = false;
+  });
+  bg.addEventListener('click', function(e){
+    if(e.target === bg){ closeDupConfirm(); dupConfirmArmed = false; }
+  });
+}
+
 function saveTx(){
   if(!selectedItem){toast('اختر صنفاً أولاً','err');return;}
   if(!isAuthReady||!docRef){toast('التطبيق غير متصل','err');return;}
@@ -4607,6 +4699,16 @@ function saveTx(){
     toast('نفس العملية تم تسجيلها للتو — انتظر '+remaining+' ثانية','warn');
     return;
   }
+  /* V96: نفس الصنف بنفس السعر في نفس اليوم → اسأل قبل الحفظ */
+  if(!dupConfirmArmed){
+    var sameDayDup=findSameDayDuplicate(selectedItem, amount, txDateISO);
+    if(sameDayDup){
+      openDupConfirm(sameDayDup, selectedItem, amount);
+      return;
+    }
+  }
+  dupConfirmArmed=false;
+
   isSaving=true;savingSince=Date.now();
   var txDateObj=new Date(txDateISO+'T12:00:00');
   var tx={
@@ -4621,6 +4723,13 @@ function saveTx(){
     createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),txDateMode:selectedDateMode,autoPriced:amountAutoFilled,
     __v: 1
   };
+  /* V96: علامة إن الشراء المكرر ده اتأكد بنفسه مش غلطة */
+  if(dupConfirmedOf){
+    tx.duplicateConfirmed=true;
+    tx.duplicateOfTxId=dupConfirmedOf;
+    tx.duplicateConfirmedAt=new Date().toISOString();
+    dupConfirmedOf=null;
+  }
   if(txQty>1){tx.quantity=txQty;tx.unitPrice=Math.round(amount/txQty*100)/100;}
   var btn=document.getElementById('saveBtn');
   btn.disabled=true;
